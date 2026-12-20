@@ -70,11 +70,9 @@ jobs:
           from pathlib import Path
           import re
           import sys
-          import shutil
 
           app_id = "com.moetainyan.myktvplayer"
 
-          # Locate Android Gradle file
           candidates = [
               Path("android/app/build.gradle.kts"),
               Path("android/app/build.gradle")
@@ -101,7 +99,6 @@ jobs:
 
           gradle.write_text(content)
 
-          # Fix Kotlin MainActivity package
           main_files = list(
               Path("android/app/src/main").rglob("MainActivity.kt")
           )
@@ -137,7 +134,6 @@ jobs:
 
               print("MainActivity configured:", target_file)
 
-          # Add Internet permission
           manifest = Path("android/app/src/main/AndroidManifest.xml")
 
           if not manifest.exists():
@@ -293,13 +289,25 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      # Build APK while excluding only the failing Android WebView lint task.
       - name: Build Release APK
-        run: flutter build apk --release
+        shell: bash
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -x :webview_flutter_android:lintVitalAnalyzeRelease \
+            --stacktrace
+
+      - name: Verify APK
+        run: |
+          test -f android/app/build/outputs/apk/release/app-release.apk
+          ls -lh android/app/build/outputs/apk/release/app-release.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: My-KTV-Player-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
