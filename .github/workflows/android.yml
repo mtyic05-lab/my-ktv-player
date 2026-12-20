@@ -30,11 +30,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Flutter
+      - name: Setup Flutter 3.50.3
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.50.3'
           channel: stable
           cache: true
+
+      - name: Verify Flutter and Dart Versions
+        run: |
+          flutter --version
+          dart --version
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
