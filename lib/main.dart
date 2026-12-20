@@ -95,11 +95,28 @@ class KTVHome extends StatefulWidget {
 }
 
 class _KTVHomeState extends State<KTVHome> {
+  // ============================================================
+  // PLAYER ARCHITECTURE
+  // Local Audio : just_audio
+  // Local MP4   : video_player
+  // YouTube     : youtube_player_iframe
+  //
+  // These three controllers are independent.
+  // Local controls never call YouTube controller methods.
+  // ============================================================
+
   final AudioPlayer player = AudioPlayer();
 
   final List<KTVSong> library = [];
   final List<YouTubeSong> youtubeResults = [];
   final List<LyricLine> lyrics = [];
+
+  VideoPlayerController? videoController;
+  YoutubePlayerController? youtubeController;
+
+  // Indicates whether the local audio player currently owns
+  // the selected local playback source.
+  bool localAudioSelected = false;
 
   int selectedIndex = 0;
   int pageIndex = 0;
@@ -113,14 +130,13 @@ class _KTVHomeState extends State<KTVHome> {
 
   String currentTitle = 'No song selected';
   String currentArtist = '';
-  String searchText = '';
-  String selectedLetter = '';
+
+  // YouTube information is kept separately from local information.
+  String youtubeTitle = '';
+  String youtubeChannel = '';
   String youtubeQuery = '';
   String youtubeId = '';
   String youtubeApiKey = '';
-
-  VideoPlayerController? videoController;
-  YoutubePlayerController? youtubeController;
 
   StreamSubscription<ProcessingState>? processingSubscription;
   StreamSubscription<Duration>? positionSubscription;
@@ -133,11 +149,14 @@ class _KTVHomeState extends State<KTVHome> {
   @override
   void initState() {
     super.initState();
+
     _loadSettings();
 
     processingSubscription =
         player.processingStateStream.listen((state) {
-      if (state == ProcessingState.completed) {
+      // Auto Next applies only to local audio.
+      // It must never be triggered by YouTube or local video.
+      if (state == ProcessingState.completed && localAudioSelected) {
         _playNext();
       }
     });
@@ -175,11 +194,17 @@ class _KTVHomeState extends State<KTVHome> {
   void dispose() {
     processingSubscription?.cancel();
     positionSubscription?.cancel();
+
     player.dispose();
     videoController?.dispose();
     youtubeController?.close();
+
     super.dispose();
   }
+
+  // ============================================================
+  // SETTINGS
+  // ============================================================
 
   Future<void> _saveApiKey(String key) async {
     final prefs = await SharedPreferences.getInstance();
@@ -218,6 +243,8 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
 
+    controller.dispose();
+
     if (result == null) return;
 
     await _saveApiKey(result);
@@ -230,6 +257,10 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
   }
+
+  // ============================================================
+  // LOCAL AUDIO
+  // ============================================================
 
   Future<void> _pickAudio() async {
     final result = await FilePicker.platform.pickFiles(
@@ -271,6 +302,8 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
 
+    artistController.dispose();
+
     if (artist == null) return;
 
     final added = <KTVSong>[];
@@ -295,7 +328,9 @@ class _KTVHomeState extends State<KTVHome> {
     });
 
     if (library.isNotEmpty &&
-        player.processingState == ProcessingState.idle) {
+        player.processingState == ProcessingState.idle &&
+        videoController == null &&
+        !localAudioSelected) {
       await _playSong(0);
     }
   }
@@ -334,12 +369,212 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
 
+    controller.dispose();
+
     if (artist == null) return;
 
     setState(() {
       library[index].artist = artist;
     });
   }
+
+  // Dispose only the local video controller.
+  // This method never touches YouTube.
+  Future<void> _disposeLocalVideo() async {
+    final oldVideo = videoController;
+    videoController = null;
+
+    if (oldVideo == null) return;
+
+    try {
+      await oldVideo.pause();
+      await oldVideo.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _playSong(int index) async {
+    if (index < 0 || index >= library.length) return;
+
+    // Switching local media from MP4 to audio.
+    // YouTube remains completely untouched.
+    await _disposeLocalVideo();
+
+    if (!mounted) return;
+
+    setState(() {
+      localAudioSelected = true;
+      selectedIndex = index;
+      currentTitle = library[index].name;
+      currentArtist = library[index].artist;
+      loading = true;
+      pageIndex = 0;
+    });
+
+    try {
+      await player.setFilePath(library[index].path);
+      await player.setVolume(musicVolume);
+
+      if (!mounted) return;
+
+      await player.play();
+    } catch (e) {
+      _message('Cannot play file: $e');
+    } finally {
+      if (mounted) {
+        setState(() => loading = false);
+      }
+    }
+  }
+
+  // Local Player Play/Pause.
+  // This method intentionally does not access youtubeController.
+  Future<void> _togglePlay() async {
+    final video = videoController;
+
+    if (video != null && video.value.isInitialized) {
+      if (video.value.isPlaying) {
+        await video.pause();
+      } else {
+        await video.play();
+      }
+
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (player.playing) {
+      await player.pause();
+      return;
+    }
+
+    if (localAudioSelected) {
+      if (player.processingState == ProcessingState.idle) {
+        await _playSong(selectedIndex);
+      } else {
+        await player.play();
+      }
+      return;
+    }
+
+    if (library.isNotEmpty) {
+      await _playSong(selectedIndex);
+    }
+  }
+
+  Future<void> _playNext() async {
+    // Queue Next is for local audio only.
+    // For local MP4, the bottom player uses seek forward.
+    if (!localAudioSelected || library.isEmpty) return;
+
+    if (repeatOne) {
+      await _playSong(selectedIndex);
+      return;
+    }
+
+    int next = selectedIndex + 1;
+
+    if (next >= library.length) {
+      if (repeatAll) {
+        next = 0;
+      } else {
+        return;
+      }
+    }
+
+    await _playSong(next);
+  }
+
+  Future<void> _playPrevious() async {
+    if (!localAudioSelected || library.isEmpty) return;
+
+    if (player.position.inSeconds > 3) {
+      await player.seek(Duration.zero);
+      return;
+    }
+
+    int previous = selectedIndex - 1;
+
+    if (previous < 0) {
+      previous = repeatAll ? library.length - 1 : 0;
+    }
+
+    await _playSong(previous);
+  }
+
+  void _playNextInQueue(int index) {
+    if (index < 0 ||
+        index >= library.length ||
+        index == selectedIndex) {
+      return;
+    }
+
+    setState(() {
+      final song = library.removeAt(index);
+      final insertAt = selectedIndex + 1;
+
+      library.insert(
+        insertAt.clamp(0, library.length).toInt(),
+        song,
+      );
+    });
+  }
+
+  Future<void> _removeSong(int index) async {
+    if (index < 0 || index >= library.length) return;
+
+    final bool removingCurrent =
+        index == selectedIndex && localAudioSelected;
+
+    if (removingCurrent) {
+      await player.stop();
+      localAudioSelected = false;
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      library.removeAt(index);
+
+      if (library.isEmpty) {
+        selectedIndex = 0;
+
+        if (removingCurrent) {
+          currentTitle = 'No song selected';
+          currentArtist = '';
+        }
+      } else if (index < selectedIndex) {
+        selectedIndex--;
+      } else if (removingCurrent) {
+        selectedIndex = selectedIndex
+            .clamp(0, library.length - 1)
+            .toInt();
+      }
+    });
+
+    if (library.isNotEmpty && removingCurrent) {
+      await _playSong(selectedIndex);
+    }
+  }
+
+  Future<void> _clearQueue() async {
+    // Clear local audio queue only.
+    // Local video and YouTube remain independent.
+    await player.stop();
+
+    if (!mounted) return;
+
+    setState(() {
+      library.clear();
+      selectedIndex = 0;
+      localAudioSelected = false;
+      currentTitle = 'No song selected';
+      currentArtist = '';
+    });
+  }
+
+  // ============================================================
+  // LOCAL VIDEO
+  // ============================================================
 
   Future<void> _pickVideo() async {
     final result = await FilePicker.platform.pickFiles(
@@ -352,6 +587,55 @@ class _KTVHomeState extends State<KTVHome> {
     final file = result.files.single;
     await _playVideo(file.path!, file.name);
   }
+
+  Future<void> _playVideo(String path, String title) async {
+    // Switching local media from audio to video.
+    // YouTube is not paused or closed.
+    await player.stop();
+    localAudioSelected = false;
+
+    await _disposeLocalVideo();
+
+    final controller = VideoPlayerController.file(File(path));
+
+    if (!mounted) {
+      await controller.dispose();
+      return;
+    }
+
+    setState(() {
+      videoController = controller;
+      currentTitle = title;
+      currentArtist = 'Local Video';
+      pageIndex = 0;
+      loading = true;
+    });
+
+    try {
+      await controller.initialize();
+      await controller.setLooping(false);
+      await controller.setVolume(musicVolume);
+      await controller.play();
+
+      if (mounted) setState(() {});
+    } catch (e) {
+      _message('Video error: $e');
+
+      if (identical(videoController, controller)) {
+        videoController = null;
+      }
+
+      await controller.dispose();
+    } finally {
+      if (mounted) {
+        setState(() => loading = false);
+      }
+    }
+  }
+
+  // ============================================================
+  // LYRICS
+  // ============================================================
 
   Future<void> _pickLyrics() async {
     final result = await FilePicker.platform.pickFiles(
@@ -431,241 +715,9 @@ class _KTVHomeState extends State<KTVHome> {
     });
   }
 
-  Future<void> _stopOtherPlayers({
-    bool keepVideo = false,
-    bool keepYouTube = false,
-  }) async {
-    await player.pause();
-
-    if (!keepVideo && videoController != null) {
-      final oldVideo = videoController;
-      videoController = null;
-
-      try {
-        await oldVideo!.pause();
-        await oldVideo.dispose();
-      } catch (_) {}
-    }
-
-    if (!keepYouTube && youtubeController != null) {
-      final oldYouTube = youtubeController;
-      youtubeController = null;
-      youtubeId = '';
-
-      try {
-        await oldYouTube!.pauseVideo();
-        await oldYouTube.close();
-      } catch (_) {}
-    }
-  }
-
-  Future<void> _playSong(int index) async {
-    if (index < 0 || index >= library.length) return;
-
-    await _stopOtherPlayers();
-
-    if (!mounted) return;
-
-    setState(() {
-      selectedIndex = index;
-      currentTitle = library[index].name;
-      currentArtist = library[index].artist;
-      loading = true;
-      pageIndex = 0;
-    });
-
-    try {
-      await player.setFilePath(library[index].path);
-      await player.setVolume(musicVolume);
-      await player.play();
-    } catch (e) {
-      _message('Cannot play file: $e');
-    } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
-    }
-  }
-
-  Future<void> _togglePlay() async {
-    if (youtubeController != null) {
-      await youtubeController!.playVideo();
-      return;
-    }
-
-    if (videoController != null &&
-        videoController!.value.isInitialized) {
-      final controller = videoController!;
-
-      if (controller.value.isPlaying) {
-        await controller.pause();
-      } else {
-        await controller.play();
-      }
-
-      if (mounted) setState(() {});
-      return;
-    }
-
-    if (player.playing) {
-      await player.pause();
-    } else if (library.isNotEmpty) {
-      if (player.processingState == ProcessingState.idle) {
-        await _playSong(selectedIndex);
-      } else {
-        await player.play();
-      }
-    }
-  }
-
-  Future<void> _pauseAll() async {
-    await player.pause();
-    await videoController?.pause();
-    await youtubeController?.pauseVideo();
-  }
-
-  Future<void> _playNext() async {
-    if (library.isEmpty) return;
-
-    if (repeatOne) {
-      await _playSong(selectedIndex);
-      return;
-    }
-
-    int next = selectedIndex + 1;
-
-    if (next >= library.length) {
-      if (repeatAll) {
-        next = 0;
-      } else {
-        return;
-      }
-    }
-
-    await _playSong(next);
-  }
-
-  Future<void> _playPrevious() async {
-    if (library.isEmpty) return;
-
-    if (player.position.inSeconds > 3) {
-      await player.seek(Duration.zero);
-      return;
-    }
-
-    int previous = selectedIndex - 1;
-
-    if (previous < 0) {
-      previous = repeatAll ? library.length - 1 : 0;
-    }
-
-    await _playSong(previous);
-  }
-
-  void _playNextInQueue(int index) {
-    if (index < 0 ||
-        index >= library.length ||
-        index == selectedIndex) {
-      return;
-    }
-
-    setState(() {
-      final song = library.removeAt(index);
-      final insertAt = selectedIndex + 1;
-
-      library.insert(
-        insertAt.clamp(0, library.length).toInt(),
-        song,
-      );
-    });
-  }
-
-  Future<void> _removeSong(int index) async {
-    if (index < 0 || index >= library.length) return;
-
-    final bool removingCurrent = index == selectedIndex;
-
-    if (removingCurrent) {
-      await player.stop();
-    }
-
-    if (!mounted) return;
-
-    setState(() {
-      library.removeAt(index);
-
-      if (library.isEmpty) {
-        selectedIndex = 0;
-        currentTitle = 'No song selected';
-        currentArtist = '';
-      } else if (index < selectedIndex) {
-        selectedIndex--;
-      } else if (removingCurrent) {
-        selectedIndex = selectedIndex
-            .clamp(0, library.length - 1)
-            .toInt();
-      }
-    });
-
-    if (library.isNotEmpty && removingCurrent) {
-      await _playSong(selectedIndex);
-    }
-  }
-
-  Future<void> _clearQueue() async {
-    await player.stop();
-    await _stopOtherPlayers();
-
-    if (!mounted) return;
-
-    setState(() {
-      library.clear();
-      selectedIndex = 0;
-      currentTitle = 'No song selected';
-      currentArtist = '';
-    });
-  }
-
-  Future<void> _playVideo(String path, String title) async {
-    await _stopOtherPlayers();
-
-    final controller = VideoPlayerController.file(File(path));
-
-    if (!mounted) {
-      await controller.dispose();
-      return;
-    }
-
-    setState(() {
-      videoController = controller;
-      youtubeController = null;
-      youtubeId = '';
-      currentTitle = title;
-      currentArtist = 'Local Video';
-      pageIndex = 0;
-      loading = true;
-    });
-
-    try {
-      await controller.initialize();
-      await controller.setLooping(false);
-      await controller.play();
-
-      if (mounted) setState(() {});
-    } catch (e) {
-      _message('Video error: $e');
-
-      if (identical(videoController, controller)) {
-        videoController = null;
-      }
-
-      await controller.dispose();
-    } finally {
-      if (mounted) {
-        setState(() => loading = false);
-      }
-    }
-  }
+  // ============================================================
+  // YOUTUBE
+  // ============================================================
 
   Future<void> _searchYouTube() async {
     final query = youtubeQuery.trim();
@@ -756,21 +808,13 @@ class _KTVHomeState extends State<KTVHome> {
     }
   }
 
-  // Updated YouTube player configuration.
-  // privacyEnhancedMode ကို youtube_player_iframe 5.2.2
-  // မှာ support မလုပ်တဲ့အတွက် ဖယ်ရှားထားပါတယ်။
   Future<void> _playYouTube(YouTubeSong song) async {
-    await player.pause();
-
-    final oldVideo = videoController;
-    videoController = null;
-
-    if (oldVideo != null) {
-      try {
-        await oldVideo.pause();
-        await oldVideo.dispose();
-      } catch (_) {}
-    }
+    // IMPORTANT:
+    // Do not pause local audio.
+    // Do not dispose local video.
+    // Do not modify local song title or artist.
+    //
+    // Only replace the previous YouTube controller.
 
     final oldYouTube = youtubeController;
     youtubeController = null;
@@ -801,13 +845,15 @@ class _KTVHomeState extends State<KTVHome> {
     setState(() {
       youtubeController = controller;
       youtubeId = song.id;
-      currentTitle = song.title;
-      currentArtist = song.channel;
-      videoController = null;
+      youtubeTitle = song.title;
+      youtubeChannel = song.channel;
       pageIndex = 0;
-      loading = false;
     });
   }
+
+  // ============================================================
+  // DISPLAY / NAVIGATION
+  // ============================================================
 
   Future<void> _toggleLandscape() async {
     landscape = !landscape;
@@ -874,6 +920,9 @@ class _KTVHomeState extends State<KTVHome> {
       return matchesText && matchesLetter;
     }).toList();
   }
+
+  String searchText = '';
+  String selectedLetter = '';
 
   Future<void> _confirmExit() async {
     final result = await showDialog<bool>(
@@ -1048,6 +1097,10 @@ class _KTVHomeState extends State<KTVHome> {
     }
   }
 
+  // ============================================================
+  // HOME
+  // ============================================================
+
   Widget _homePage(bool wide) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -1136,19 +1189,57 @@ class _KTVHomeState extends State<KTVHome> {
   }
 
   Widget _nowPlayingArea() {
+    // YouTube is displayed in its own embedded player.
+    // Its built-in controls are the only YouTube controls.
     if (youtubeController != null) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: YoutubePlayer(
-          controller: youtubeController!,
-          aspectRatio: 16 / 9,
-        ),
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: const BoxDecoration(
+              color: panel,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(12),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  youtubeTitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                if (youtubeChannel.isNotEmpty)
+                  Text(
+                    youtubeChannel,
+                    style: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 11,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          ClipRRect(
+            borderRadius: const BorderRadius.vertical(
+              bottom: Radius.circular(12),
+            ),
+            child: YoutubePlayer(
+              controller: youtubeController!,
+              aspectRatio: 16 / 9,
+            ),
+          ),
+        ],
       );
     }
 
-    if (videoController != null) {
-      final controller = videoController!;
+    final controller = videoController;
 
+    if (controller != null) {
       if (!controller.value.isInitialized) {
         return const SizedBox(
           height: 180,
@@ -1269,6 +1360,10 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
+  // ============================================================
+  // LOCAL LIBRARY
+  // ============================================================
+
   Widget _libraryPage() {
     final filtered = filteredSongs;
 
@@ -1369,9 +1464,7 @@ class _KTVHomeState extends State<KTVHome> {
   }
 
   Widget _songTile(KTVSong song, int index) {
-    final active = index == selectedIndex &&
-        youtubeController == null &&
-        videoController == null;
+    final active = index == selectedIndex && localAudioSelected;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
@@ -1434,6 +1527,10 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
   }
+
+  // ============================================================
+  // YOUTUBE SEARCH PAGE
+  // ============================================================
 
   Widget _youtubePage() {
     return Padding(
@@ -1562,6 +1659,10 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
+  // ============================================================
+  // QUEUE
+  // ============================================================
+
   Widget _queuePage() {
     return Column(
       children: [
@@ -1622,7 +1723,8 @@ class _KTVHomeState extends State<KTVHome> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: index == selectedIndex
+                        color: index == selectedIndex &&
+                                localAudioSelected
                             ? panel2
                             : panel,
                         borderRadius: BorderRadius.circular(12),
@@ -1648,6 +1750,10 @@ class _KTVHomeState extends State<KTVHome> {
       ],
     );
   }
+
+  // ============================================================
+  // LYRICS PAGE
+  // ============================================================
 
   Widget _lyricsPage() {
     return Column(
@@ -1713,6 +1819,10 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
+  // ============================================================
+  // MIC CONTROL
+  // ============================================================
+
   Widget _micPage() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(18),
@@ -1732,7 +1842,11 @@ class _KTVHomeState extends State<KTVHome> {
             musicVolume,
             (value) {
               setState(() => musicVolume = value);
+
+              // Apply volume to local audio and local video.
+              // YouTube volume remains controlled by YouTube.
               player.setVolume(value);
+              videoController?.setVolume(value);
             },
             Icons.volume_up,
           ),
@@ -1761,9 +1875,9 @@ class _KTVHomeState extends State<KTVHome> {
               borderRadius: BorderRadius.circular(12),
             ),
             child: const Text(
-              'Music Volume controls app audio. Mic Volume, Echo and '
-              'Reverb are display controls only and do not control the '
-              'JBL PartyBox wireless microphone.',
+              'Music Volume controls local audio and local video. '
+              'YouTube volume is controlled inside the YouTube player. '
+              'Mic Volume, Echo and Reverb are display controls only.',
               style: TextStyle(
                 color: Colors.orangeAccent,
                 fontSize: 12,
@@ -1808,6 +1922,10 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
   }
+
+  // ============================================================
+  // AI VOCAL PAGE
+  // ============================================================
 
   Widget _aiPage() {
     return SingleChildScrollView(
@@ -1865,6 +1983,10 @@ class _KTVHomeState extends State<KTVHome> {
       ),
     );
   }
+
+  // ============================================================
+  // SETTINGS PAGE
+  // ============================================================
 
   Widget _settingsPage() {
     return ListView(
@@ -1947,100 +2069,118 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
+  // ============================================================
+  // LOCAL PLAYER CONTROL BAR
+  //
+  // This bar controls ONLY local audio or local MP4.
+  // It is always visible, even when YouTube is open.
+  // ============================================================
+
   Widget _bottomPlayer() {
-    final isVideo = videoController != null;
-    final isYoutube = youtubeController != null;
+    final controller = videoController;
 
-    if (isYoutube) {
+    // Local MP4 control bar.
+    if (controller != null) {
+      final initialized = controller.value.isInitialized;
+      final playing = initialized && controller.value.isPlaying;
+      final duration = initialized
+          ? controller.value.duration
+          : Duration.zero;
+      final position = initialized
+          ? controller.value.position
+          : Duration.zero;
+
       return Container(
         color: panel,
-        padding: const EdgeInsets.all(12),
-        child: Row(
+        padding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
-              Icons.smart_display,
-              color: Colors.red,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                currentTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+            if (initialized)
+              VideoProgressIndicator(
+                controller,
+                allowScrubbing: true,
+                padding: const EdgeInsets.symmetric(vertical: 5),
               ),
-            ),
-            const Text(
-              'Use YouTube player controls',
-              style: TextStyle(
-                color: Colors.white54,
-                fontSize: 10,
-              ),
+            Row(
+              children: [
+                const Icon(Icons.video_file, color: blue),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        currentTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        initialized
+                            ? '${_formatTime(position)} / '
+                                '${_formatTime(duration)}'
+                            : 'Loading local video...',
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: !initialized
+                      ? null
+                      : () async {
+                          await controller.seekTo(Duration.zero);
+                          await controller.play();
+                          if (mounted) setState(() {});
+                        },
+                  icon: const Icon(Icons.skip_previous),
+                ),
+                IconButton.filled(
+                  onPressed: !initialized
+                      ? null
+                      : () async {
+                          if (controller.value.isPlaying) {
+                            await controller.pause();
+                          } else {
+                            await controller.play();
+                          }
+                          if (mounted) setState(() {});
+                        },
+                  icon: Icon(
+                    playing ? Icons.pause : Icons.play_arrow,
+                  ),
+                ),
+                IconButton(
+                  onPressed: !initialized
+                      ? null
+                      : () async {
+                          final target = controller.value.position +
+                              const Duration(seconds: 10);
+
+                          final total = controller.value.duration;
+
+                          await controller.seekTo(
+                            target > total ? total : target,
+                          );
+
+                          if (mounted) setState(() {});
+                        },
+                  icon: const Icon(Icons.skip_next),
+                ),
+              ],
             ),
           ],
         ),
       );
     }
 
-    if (isVideo) {
-      final controller = videoController!;
-
-      return Container(
-        color: panel,
-        padding: const EdgeInsets.all(10),
-        child: Row(
-          children: [
-            const Icon(Icons.video_file, color: blue),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                currentTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            IconButton(
-              onPressed: () async {
-                await controller.seekTo(Duration.zero);
-                await controller.play();
-                if (mounted) setState(() {});
-              },
-              icon: const Icon(Icons.skip_previous),
-            ),
-            IconButton.filled(
-              onPressed: () async {
-                if (controller.value.isPlaying) {
-                  await controller.pause();
-                } else {
-                  await controller.play();
-                }
-                if (mounted) setState(() {});
-              },
-              icon: Icon(
-                controller.value.isPlaying
-                    ? Icons.pause
-                    : Icons.play_arrow,
-              ),
-            ),
-            IconButton(
-              onPressed: () async {
-                final target = controller.value.position +
-                    const Duration(seconds: 10);
-
-                final duration = controller.value.duration;
-
-                await controller.seekTo(
-                  target > duration ? duration : target,
-                );
-
-                if (mounted) setState(() {});
-              },
-              icon: const Icon(Icons.skip_next),
-            ),
-          ],
-        ),
-      );
-    }
-
+    // Local audio control bar.
     return Container(
       color: panel,
       padding: const EdgeInsets.symmetric(
@@ -2069,7 +2209,8 @@ class _KTVHomeState extends State<KTVHome> {
                         .clamp(0.0, maxValue)
                         .toDouble(),
                     max: maxValue,
-                    onChanged: total.inMilliseconds <= 0
+                    onChanged: !localAudioSelected ||
+                            total.inMilliseconds <= 0
                         ? null
                         : (value) {
                             player.seek(
@@ -2122,13 +2263,15 @@ class _KTVHomeState extends State<KTVHome> {
                 ),
               ),
               IconButton(
-                onPressed: _playPrevious,
+                onPressed: localAudioSelected ? _playPrevious : null,
                 icon: const Icon(Icons.skip_previous),
               ),
               StreamBuilder<PlayerState>(
                 stream: player.playerStateStream,
                 builder: (context, snapshot) {
-                  final playing = snapshot.data?.playing ?? false;
+                  final playing =
+                      localAudioSelected &&
+                      (snapshot.data?.playing ?? false);
 
                   return IconButton.filled(
                     onPressed: loading ? null : _togglePlay,
@@ -2149,7 +2292,7 @@ class _KTVHomeState extends State<KTVHome> {
                 },
               ),
               IconButton(
-                onPressed: _playNext,
+                onPressed: localAudioSelected ? _playNext : null,
                 icon: const Icon(Icons.skip_next),
               ),
               IconButton(
@@ -2177,6 +2320,10 @@ class _KTVHomeState extends State<KTVHome> {
 
     return '$minutes:$seconds';
   }
+
+  // ============================================================
+  // BOTTOM NAVIGATION
+  // ============================================================
 
   Widget _bottomNavigation() {
     const destinations = [
@@ -2223,6 +2370,10 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
+  // ============================================================
+  // DESKTOP QUEUE PANEL
+  // ============================================================
+
   Widget _queuePanel() {
     return Container(
       width: 245,
@@ -2264,13 +2415,15 @@ class _KTVHomeState extends State<KTVHome> {
                     itemBuilder: (context, index) {
                       return ListTile(
                         dense: true,
-                        selected: index == selectedIndex,
+                        selected: index == selectedIndex &&
+                            localAudioSelected,
                         title: Text(
                           library[index].name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: index == selectedIndex
+                            color: index == selectedIndex &&
+                                    localAudioSelected
                                 ? blue
                                 : null,
                             fontSize: 12,
