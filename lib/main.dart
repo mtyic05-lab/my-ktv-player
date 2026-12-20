@@ -1,4 +1,3 @@
-
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -56,13 +55,45 @@ class _MainScreenState extends State<MainScreen> {
 
   int selectedIndex = 0;
   bool isPicking = false;
-  bool isShuffle = false;
   LoopMode loopMode = LoopMode.off;
+
+  @override
+  void initState() {
+    super.initState();
+    player.processingStateStream.listen((state) {
+      if (state == ProcessingState.completed) {
+        handleSongCompleted();
+      }
+    });
+  }
 
   @override
   void dispose() {
     player.dispose();
     super.dispose();
+  }
+
+  Future<void> handleSongCompleted() async {
+    if (!mounted || queue.isEmpty) return;
+
+    final current = player.currentIndex ?? 0;
+
+    if (loopMode == LoopMode.one) {
+      await player.seek(Duration.zero, index: current);
+      await player.play();
+      return;
+    }
+
+    if (current < queue.length - 1) {
+      await player.seek(Duration.zero, index: current + 1);
+      await player.play();
+      return;
+    }
+
+    if (loopMode == LoopMode.all) {
+      await player.seek(Duration.zero, index: 0);
+      await player.play();
+    }
   }
 
   Future<bool> confirmExit() async {
@@ -106,12 +137,13 @@ class _MainScreenState extends State<MainScreen> {
 
       for (final file in result.files) {
         final path = file.path;
+
         if (path == null || !File(path).existsSync()) continue;
 
-        final alreadyAdded = queue.any((track) => track.path == path);
-        final alreadyInNew = newTracks.any((track) => track.path == path);
+        final exists = queue.any((t) => t.path == path) ||
+            newTracks.any((t) => t.path == path);
 
-        if (alreadyAdded || alreadyInNew) continue;
+        if (exists) continue;
 
         newTracks.add(
           KTVTrack(
@@ -122,17 +154,12 @@ class _MainScreenState extends State<MainScreen> {
       }
 
       if (newTracks.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('No new audio files were selected.'),
-            ),
-          );
-        }
+        showInfo('No new audio files selected.');
         return;
       }
 
       final wasEmpty = queue.isEmpty;
+
       final sources = newTracks
           .map((track) => AudioSource.file(track.path))
           .toList();
@@ -142,7 +169,6 @@ class _MainScreenState extends State<MainScreen> {
           sources,
           initialIndex: 0,
           initialPosition: Duration.zero,
-          useLazyPreparation: true,
         );
       } else {
         await player.addAudioSources(sources);
@@ -154,21 +180,13 @@ class _MainScreenState extends State<MainScreen> {
         queue.addAll(newTracks);
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${newTracks.length} song(s) added to Queue.'),
-        ),
-      );
+      showInfo('${newTracks.length} song(s) added to Queue.');
 
       if (wasEmpty) {
-        await playSong(0);
+        await player.play();
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not add songs: $e')),
-        );
-      }
+      showInfo('Could not add songs: $e');
     } finally {
       if (mounted) {
         setState(() => isPicking = false);
@@ -180,17 +198,10 @@ class _MainScreenState extends State<MainScreen> {
     if (index < 0 || index >= queue.length) return;
 
     try {
-      await player.seek(
-        Duration.zero,
-        index: index,
-      );
+      await player.seek(Duration.zero, index: index);
       await player.play();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Playback error: $e')),
-        );
-      }
+      showInfo('Playback error: $e');
     }
   }
 
@@ -211,19 +222,72 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> playNext() async {
-    if (player.hasNext) {
-      await player.seekToNext();
-    } else if (queue.isNotEmpty) {
+    if (queue.isEmpty) return;
+
+    final current = player.currentIndex ?? 0;
+
+    if (current < queue.length - 1) {
+      await player.seek(Duration.zero, index: current + 1);
+      await player.play();
+    } else if (loopMode == LoopMode.all) {
       await player.seek(Duration.zero, index: 0);
       await player.play();
     }
   }
 
   Future<void> playPrevious() async {
-    if (player.hasPrevious) {
-      await player.seekToPrevious();
-    } else if (queue.isNotEmpty) {
+    if (queue.isEmpty) return;
+
+    final current = player.currentIndex ?? 0;
+
+    if (current > 0) {
+      await player.seek(Duration.zero, index: current - 1);
+      await player.play();
+    } else {
       await player.seek(Duration.zero, index: 0);
+    }
+  }
+
+  Future<void> playTrackNext(int index) async {
+    if (index < 0 || index >= queue.length) return;
+
+    final current = player.currentIndex ?? 0;
+
+    if (index == current || index == current + 1) {
+      showInfo('This song is already next in Queue.');
+      return;
+    }
+
+    final wasPlaying = player.playing;
+    final currentPath = queue[current].path;
+
+    final updated = List<KTVTrack>.from(queue);
+    final track = updated.removeAt(index);
+
+    final currentPosition = updated.indexWhere(
+      (item) => item.path == currentPath,
+    );
+
+    updated.insert(currentPosition + 1, track);
+
+    try {
+      await player.setAudioSources(
+        updated.map((t) => AudioSource.file(t.path)).toList(),
+        initialIndex: currentPosition,
+        initialPosition: player.position,
+      );
+
+      setState(() {
+        queue
+          ..clear()
+          ..addAll(updated);
+      });
+
+      if (wasPlaying) await player.play();
+
+      showInfo('${track.name} will play next.');
+    } catch (e) {
+      showInfo('Could not change Queue: $e');
     }
   }
 
@@ -231,80 +295,86 @@ class _MainScreenState extends State<MainScreen> {
     if (index < 0 || index >= queue.length) return;
 
     try {
-      final currentIndex = player.currentIndex ?? 0;
+      final current = player.currentIndex ?? 0;
+      final currentPath =
+          current >= 0 && current < queue.length
+              ? queue[current].path
+              : null;
+
       final wasPlaying = player.playing;
-      final updatedQueue = List<KTVTrack>.from(queue)
+      final updated = List<KTVTrack>.from(queue)
         ..removeAt(index);
 
-      if (updatedQueue.isEmpty) {
+      if (updated.isEmpty) {
         await player.stop();
         await player.clearAudioSources();
-        setState(() => queue.clear());
+
+        setState(() {
+          queue.clear();
+        });
         return;
       }
 
-      int nextIndex = currentIndex;
+      final newCurrent = currentPath == null
+          ? 0
+          : updated.indexWhere((t) => t.path == currentPath);
 
-      if (index < currentIndex) {
-        nextIndex--;
-      } else if (index == currentIndex && nextIndex >= updatedQueue.length) {
-        nextIndex = updatedQueue.length - 1;
-      }
+      final target = newCurrent < 0 ? 0 : newCurrent;
 
       await player.setAudioSources(
-        updatedQueue
-            .map((track) => AudioSource.file(track.path))
-            .toList(),
-        initialIndex: nextIndex.clamp(0, updatedQueue.length - 1),
+        updated.map((t) => AudioSource.file(t.path)).toList(),
+        initialIndex: target,
         initialPosition: Duration.zero,
-        useLazyPreparation: true,
       );
 
       setState(() {
         queue
           ..clear()
-          ..addAll(updatedQueue);
+          ..addAll(updated);
       });
 
-      if (wasPlaying || index == currentIndex) {
-        await player.play();
-      }
+      if (wasPlaying) await player.play();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not remove song: $e')),
-        );
-      }
+      showInfo('Could not remove song: $e');
     }
   }
 
   Future<void> reorderSongs(int oldIndex, int newIndex) async {
+    if (newIndex > oldIndex) newIndex--;
+
     if (oldIndex == newIndex) return;
 
-    if (newIndex > oldIndex) {
-      newIndex--;
-    }
+    final current = player.currentIndex ?? 0;
+    final currentPath = queue[current].path;
+    final wasPlaying = player.playing;
+    final position = player.position;
 
-    setState(() {
-      final item = queue.removeAt(oldIndex);
-      queue.insert(newIndex, item);
-    });
+    final updated = List<KTVTrack>.from(queue);
+
+    final item = updated.removeAt(oldIndex);
+    updated.insert(newIndex, item);
+
+    final newCurrent = updated.indexWhere(
+      (t) => t.path == currentPath,
+    );
 
     try {
-      await player.moveAudioSource(oldIndex, newIndex);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Queue reorder error: $e')),
-        );
-      }
-    }
-  }
+      await player.setAudioSources(
+        updated.map((t) => AudioSource.file(t.path)).toList(),
+        initialIndex: newCurrent < 0 ? 0 : newCurrent,
+        initialPosition: position,
+      );
 
-  Future<void> toggleShuffle() async {
-    isShuffle = !isShuffle;
-    await player.setShuffleModeEnabled(isShuffle);
-    if (mounted) setState(() {});
+      setState(() {
+        queue
+          ..clear()
+          ..addAll(updated);
+      });
+
+      if (wasPlaying) await player.play();
+    } catch (e) {
+      showInfo('Queue reorder error: $e');
+    }
   }
 
   Future<void> changeRepeatMode() async {
@@ -316,25 +386,29 @@ class _MainScreenState extends State<MainScreen> {
       loopMode = LoopMode.off;
     }
 
-    await player.setLoopMode(loopMode);
+    await player.setLoopMode(LoopMode.off);
+
     if (mounted) setState(() {});
   }
 
   String formatDuration(Duration duration) {
     final minutes = duration.inMinutes;
     final seconds = duration.inSeconds.remainder(60);
+
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
   }
 
   Widget buildNowPlaying() {
     return StreamBuilder<int?>(
       stream: player.currentIndexStream,
-      builder: (context, indexSnapshot) {
-        final index = indexSnapshot.data;
-        final currentTrack =
-            index != null && index >= 0 && index < queue.length
-                ? queue[index]
-                : null;
+      builder: (context, snapshot) {
+        final index = snapshot.data;
+
+        final track = index != null &&
+                index >= 0 &&
+                index < queue.length
+            ? queue[index]
+            : null;
 
         return Container(
           width: double.infinity,
@@ -352,7 +426,7 @@ class _MainScreenState extends State<MainScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                currentTrack?.name ?? 'No song selected',
+                track?.name ?? 'No song selected',
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -363,7 +437,7 @@ class _MainScreenState extends State<MainScreen> {
               ),
               const SizedBox(height: 5),
               Text(
-                currentTrack == null
+                track == null
                     ? 'Choose songs from your library'
                     : 'Track ${(index ?? 0) + 1} of ${queue.length}',
                 style: const TextStyle(color: Colors.white54),
@@ -374,26 +448,28 @@ class _MainScreenState extends State<MainScreen> {
                 builder: (context, positionSnapshot) {
                   final position =
                       positionSnapshot.data ?? Duration.zero;
-                  final duration = player.duration ?? Duration.zero;
+
+                  final duration =
+                      player.duration ?? Duration.zero;
+
                   final maxValue =
                       duration.inMilliseconds.toDouble();
-                  final currentValue = position.inMilliseconds
+
+                  final value = position.inMilliseconds
                       .toDouble()
                       .clamp(0.0, maxValue > 0 ? maxValue : 1.0);
 
                   return Column(
                     children: [
                       Slider(
-                        value: currentTrack == null ? 0 : currentValue,
+                        value: track == null ? 0 : value,
                         min: 0,
                         max: maxValue > 0 ? maxValue : 1,
-                        onChanged: currentTrack == null
+                        onChanged: track == null
                             ? null
-                            : (value) {
+                            : (v) {
                                 player.seek(
-                                  Duration(
-                                    milliseconds: value.round(),
-                                  ),
+                                  Duration(milliseconds: v.round()),
                                 );
                               },
                       ),
@@ -425,16 +501,6 @@ class _MainScreenState extends State<MainScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  IconButton(
-                    tooltip: 'Shuffle',
-                    onPressed: toggleShuffle,
-                    icon: Icon(
-                      Icons.shuffle,
-                      color: isShuffle
-                          ? const Color(0xFFB388FF)
-                          : Colors.white54,
-                    ),
-                  ),
                   IconButton(
                     tooltip: 'Previous',
                     onPressed: playPrevious,
@@ -483,6 +549,17 @@ class _MainScreenState extends State<MainScreen> {
                     ),
                   ),
                 ],
+              ),
+              Text(
+                loopMode == LoopMode.one
+                    ? 'Repeat One'
+                    : loopMode == LoopMode.all
+                        ? 'Repeat All'
+                        : 'Repeat Off',
+                style: const TextStyle(
+                  color: Colors.white54,
+                  fontSize: 11,
+                ),
               ),
             ],
           ),
@@ -875,6 +952,7 @@ class _MainScreenState extends State<MainScreen> {
                         stream: player.currentIndexStream,
                         builder: (context, snapshot) {
                           final isCurrent = snapshot.data == index;
+
                           return Icon(
                             isCurrent
                                 ? Icons.graphic_eq
@@ -896,13 +974,36 @@ class _MainScreenState extends State<MainScreen> {
                           color: Colors.white38,
                         ),
                       ),
-                      trailing: IconButton(
-                        tooltip: 'Remove from Queue',
-                        onPressed: () => removeSong(index),
-                        icon: const Icon(
-                          Icons.close,
-                          color: Colors.white54,
-                        ),
+                      trailing: PopupMenuButton<String>(
+                        onSelected: (value) {
+                          if (value == 'next') {
+                            playTrackNext(index);
+                          } else if (value == 'remove') {
+                            removeSong(index);
+                          }
+                        },
+                        itemBuilder: (context) => const [
+                          PopupMenuItem(
+                            value: 'next',
+                            child: Row(
+                              children: [
+                                Icon(Icons.skip_next),
+                                SizedBox(width: 10),
+                                Text('Play Next'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'remove',
+                            child: Row(
+                              children: [
+                                Icon(Icons.close),
+                                SizedBox(width: 10),
+                                Text('Remove'),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -976,6 +1077,8 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void showInfo(String message) {
+    if (!mounted) return;
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
