@@ -1,5 +1,12 @@
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:audio_decode/audio_decode.dart' as ad;
+import 'package:lame/lame.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
 import '../services/ai_model_manager.dart';
 
 class AIVocalScreen extends StatefulWidget {
@@ -16,9 +23,15 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
   bool importing = false;
   bool testing = false;
   bool deleting = false;
+  bool codecTesting = false;
 
   String status = 'Model အခြေအနေကို စစ်ဆေးနေသည်...';
+  String codecStatus = 'MP3 Codec Test မစရသေးပါ။';
+
   String? errorMessage;
+  String? codecError;
+  String? codecOutputPath;
+
   Map<String, dynamic>? testResult;
 
   @override
@@ -180,6 +193,151 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
     }
   }
 
+  // MP3 Decode -> PCM -> MP3 Encode
+  Future<void> testAudioCodec() async {
+    setState(() {
+      codecTesting = true;
+      codecError = null;
+      codecOutputPath = null;
+      codecStatus = 'MP3 ဖိုင်ရွေးချယ်ရန် စောင့်နေသည်...';
+    });
+
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+        withData: false,
+      );
+
+      if (result == null || result.files.isEmpty) {
+        if (!mounted) return;
+
+        setState(() {
+          codecStatus = 'MP3 ရွေးချယ်မှု ပယ်ဖျက်လိုက်သည်။';
+        });
+        return;
+      }
+
+      final selected = result.files.single;
+      final sourcePath = selected.path;
+
+      if (sourcePath == null) {
+        throw Exception('ရွေးထားသော MP3 ဖိုင်ကို ဖတ်၍မရပါ။');
+      }
+
+      if (p.extension(sourcePath).toLowerCase() != '.mp3') {
+        throw Exception('MP3 ဖိုင်ကိုသာ ရွေးချယ်ပါ။');
+      }
+
+      final sourceFile = File(sourcePath);
+
+      if (!await sourceFile.exists()) {
+        throw Exception('MP3 ဖိုင်ကို ရှာမတွေ့ပါ။');
+      }
+
+      final fileSize = await sourceFile.length();
+
+      if (fileSize == 0) {
+        throw Exception('MP3 ဖိုင်သည် အလွတ်ဖြစ်နေပါသည်။');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        codecStatus = 'MP3 ကို PCM ပြောင်းနေသည်...';
+      });
+
+      final bytes = await sourceFile.readAsBytes();
+
+      // MP3 decoding
+      final pcm = ad.decodeMp3(bytes);
+
+      if (pcm.channels != 1 && pcm.channels != 2) {
+        throw Exception(
+          'Channel အရေအတွက် မထောက်ပံ့ပါ။ '
+          'Channels: ${pcm.channels}',
+        );
+      }
+
+      if (pcm.samples.isEmpty) {
+        throw Exception('PCM Audio Data မရရှိပါ။');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        codecStatus =
+            'PCM ရရှိပါပြီ။ MP3 ပြန် Encode လုပ်နေသည်...';
+      });
+
+      // PCM -> MP3 encoding
+      final encoded = await Lame.encode(
+        pcm.samples,
+        sampleRate: pcm.sampleRate,
+        channels: pcm.channels,
+        bitrate: const Mp3Bitrate.constant(128),
+      );
+
+      if (encoded.isEmpty) {
+        throw Exception('MP3 Encode လုပ်ရာတွင် Data မရရှိပါ။');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        codecStatus = 'Output MP3 ဖိုင် သိမ်းနေသည်...';
+      });
+
+      final directory = await getApplicationDocumentsDirectory();
+
+      final outputName =
+          'codec_test_${DateTime.now().microsecondsSinceEpoch}.mp3';
+
+      final outputPath = p.join(directory.path, outputName);
+
+      final outputFile = File(outputPath);
+
+      await outputFile.writeAsBytes(
+        encoded,
+        flush: true,
+      );
+
+      if (!await outputFile.exists()) {
+        throw Exception('Output MP3 ဖိုင် မတွေ့ပါ။');
+      }
+
+      final outputSize = await outputFile.length();
+
+      if (outputSize <= 0) {
+        throw Exception('Output MP3 ဖိုင် အလွတ်ဖြစ်နေပါသည်။');
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        codecOutputPath = outputPath;
+        codecStatus =
+            'MP3 Decode / Encode အောင်မြင်ပါပြီ။\n'
+            'Sample Rate: ${pcm.sampleRate} Hz\n'
+            'Channels: ${pcm.channels}\n'
+            'Output Size: ${(outputSize / 1024).toStringAsFixed(2)} KB';
+      });
+
+      showMessage('Audio Codec Test အောင်မြင်ပါပြီ');
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        codecError = e.toString();
+        codecStatus = 'Audio Codec Test မအောင်မြင်ပါ။';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => codecTesting = false);
+      }
+    }
+  }
+
   void showMessage(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
@@ -247,6 +405,11 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
   @override
   Widget build(BuildContext context) {
     final modelReady = manager.isModelImported;
+
+    final anyBusy = importing ||
+        testing ||
+        deleting ||
+        codecTesting;
 
     return Scaffold(
       backgroundColor: const Color(0xFF101018),
@@ -356,9 +519,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           icon: Icons.folder_open,
                           primary: true,
                           busy: importing,
-                          onPressed: importing ||
-                                  testing ||
-                                  deleting
+                          onPressed: anyBusy
                               ? null
                               : importModel,
                         ),
@@ -369,10 +530,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           label: 'Test ONNX Model',
                           icon: Icons.play_circle_outline,
                           busy: testing,
-                          onPressed: modelReady &&
-                                  !importing &&
-                                  !testing &&
-                                  !deleting
+                          onPressed: modelReady && !anyBusy
                               ? testModel
                               : null,
                         ),
@@ -382,14 +540,117 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         actionButton(
                           label: 'Delete Model',
                           icon: Icons.delete_outline,
-                          onPressed: modelReady &&
-                                  !importing &&
-                                  !testing &&
-                                  !deleting
+                          onPressed: modelReady && !anyBusy
                               ? deleteModel
                               : null,
                           busy: deleting,
                         ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // Audio Codec Test
+                  sectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.audio_file,
+                              color: Color(0xFFB69CFF),
+                              size: 27,
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'AUDIO CODEC TEST',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 1,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'MP3 → PCM → MP3',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'MP3 Decode နှင့် Encode စနစ်ကို '
+                          'စမ်းသပ်ပါမည်။ ပထမဆုံးအကြိမ်တွင် '
+                          '၁၀–၃၀ စက္ကန့်ခန့်ရှိသော MP3 ဖိုင်ကိုသာ '
+                          'အသုံးပြုပါ။',
+                          style: TextStyle(
+                            color: Colors.white60,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        actionButton(
+                          label: 'Run MP3 Codec Test',
+                          icon: Icons.science_outlined,
+                          primary: true,
+                          busy: codecTesting,
+                          onPressed: anyBusy
+                              ? null
+                              : testAudioCodec,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          codecStatus,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                        if (codecError != null) ...[
+                          const SizedBox(height: 12),
+                          SelectableText(
+                            codecError!,
+                            style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                        if (codecOutputPath != null) ...[
+                          const SizedBox(height: 12),
+                          const Text(
+                            'OUTPUT FILE',
+                            style: TextStyle(
+                              color: Colors.greenAccent,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          SelectableText(
+                            codecOutputPath!,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Output ကို App Documents Folder ထဲတွင် '
+                            'သိမ်းထားပါသည်။',
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -504,7 +765,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         Text(
                           'Audio separation is not activated yet. '
                           'This screen currently manages and tests '
-                          'the ONNX model only.',
+                          'the ONNX model and MP3 codec.',
                           style: TextStyle(
                             color: Colors.orangeAccent,
                             fontSize: 12,
