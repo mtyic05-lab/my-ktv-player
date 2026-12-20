@@ -294,6 +294,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
+
           ./gradlew assembleRelease \
             -x :webview_flutter_android:lintVitalAnalyzeRelease \
             --stacktrace
@@ -301,22 +302,46 @@ jobs:
       - name: Locate and Prepare APK
         shell: bash
         run: |
-          echo "Searching for generated APK..."
+          echo "Searching entire repository for APK files..."
 
-          APK=$(find android/app/build/outputs build/app/outputs \
-            -type f -name "app-release.apk" 2>/dev/null | head -n 1)
+          mkdir -p artifacts
+
+          echo "Available APK files:"
+          find . -type f -iname "*.apk" \
+            -not -path "./.git/*" -print || true
+
+          APK=$(find . -type f -iname "*.apk" \
+            -not -path "./.git/*" \
+            | grep -Ei 'release.*\.apk$' \
+            | head -n 1 || true)
 
           if [ -z "$APK" ]; then
-            echo "APK not found. Available APK files:"
-            find android build -type f -name "*.apk" 2>/dev/null || true
+            APK=$(find . -type f -iname "*.apk" \
+              -not -path "./.git/*" \
+              | head -n 1 || true)
+          fi
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: No APK file found."
+            echo "Android output directories:"
+            find android -type d -path "*/build/outputs*" \
+              -print 2>/dev/null || true
+
+            echo "Build directories:"
+            find . -type d -name outputs \
+              -not -path "./.git/*" -print 2>/dev/null || true
+
             exit 1
           fi
 
-          mkdir -p artifacts
+          echo "APK found at: $APK"
+
           cp "$APK" artifacts/My-KTV-Player.apk
 
-          echo "APK successfully prepared:"
+          echo "Prepared APK:"
           ls -lh artifacts/My-KTV-Player.apk
+
+          test -s artifacts/My-KTV-Player.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
