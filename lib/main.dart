@@ -1,4 +1,4 @@
-
+import 'screens/ai_vocal_screen.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1927,62 +1927,14 @@ class _KTVHomeState extends State<KTVHome> {
   // AI VOCAL PAGE
   // ============================================================
 
-  Widget _aiPage() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(22),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(
-            Icons.auto_awesome,
-            size: 65,
-            color: purple,
-          ),
-          const SizedBox(height: 15),
-          const Text(
-            'Local AI Vocal Remover',
-            style: TextStyle(
-              fontSize: 23,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'Offline AI vocal separation engine is not connected yet.\n\n'
-            'The next development stage requires a compatible ONNX '
-            'separation model and audio-processing pipeline.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white60),
-          ),
-          const SizedBox(height: 20),
-          const Chip(
-            avatar: Icon(Icons.construction),
-            label: Text('AI Engine Not Integrated'),
-          ),
-          const SizedBox(height: 15),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(15),
-            decoration: BoxDecoration(
-              color: panel,
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: const Text(
-              'Planned processing:\n'
-              '1. Select a local audio file.\n'
-              '2. Run vocal separation on device.\n'
-              '3. Save original audio and instrumental output.\n'
-              '4. Discard the temporary vocal-only stem.',
-              style: TextStyle(
-                color: Colors.white70,
-                height: 1.7,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+// ============================================================
+// AI VOCAL PAGE
+// HT-Demucs Model Management Screen
+// ============================================================
+
+Widget _aiPage() {
+  return const AIVocalScreen();
+}
 
   // ============================================================
   // SETTINGS PAGE
