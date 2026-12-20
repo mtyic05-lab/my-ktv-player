@@ -289,7 +289,6 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      # Build APK while excluding only the failing Android WebView lint task.
       - name: Build Release APK
         shell: bash
         run: |
@@ -299,15 +298,30 @@ jobs:
             -x :webview_flutter_android:lintVitalAnalyzeRelease \
             --stacktrace
 
-      - name: Verify APK
+      - name: Locate and Prepare APK
+        shell: bash
         run: |
-          test -f android/app/build/outputs/apk/release/app-release.apk
-          ls -lh android/app/build/outputs/apk/release/app-release.apk
+          echo "Searching for generated APK..."
+
+          APK=$(find android/app/build/outputs build/app/outputs \
+            -type f -name "app-release.apk" 2>/dev/null | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "APK not found. Available APK files:"
+            find android build -type f -name "*.apk" 2>/dev/null || true
+            exit 1
+          fi
+
+          mkdir -p artifacts
+          cp "$APK" artifacts/My-KTV-Player.apk
+
+          echo "APK successfully prepared:"
+          ls -lh artifacts/My-KTV-Player.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: My-KTV-Player-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: artifacts/My-KTV-Player.apk
           if-no-files-found: error
           retention-days: 14
