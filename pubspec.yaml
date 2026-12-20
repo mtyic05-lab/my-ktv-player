@@ -1,5 +1,6 @@
+
 name: my_ktv_player
-description: Personal KTV Music Player for Android
+description: Full Karaoke Player for Android
 publish_to: "none"
 
 version: 1.0.0+1
@@ -16,20 +17,22 @@ dependencies:
   # Audio Player
   just_audio: ^0.10.5
 
-  # Import local audio files
+  # Import local MP3, MP4 and LRC files
   file_picker: ^8.1.7
 
-  # Local preferences
+  # Local preferences and storage
   shared_preferences: ^2.5.3
-
-  # Local model storage
   path_provider: ^2.1.5
   path: ^1.9.1
 
-  # Download AI model
-  http: ^1.4.0
+  # Local Karaoke Video Player
+  video_player: ^2.10.1
 
-  # Offline AI inference
+  # Official YouTube Embedded Player
+  youtube_player_iframe: ^5.2.2
+
+  # AI model download and offline inference
+  http: ^1.4.0
   flutter_onnxruntime: ^1.10.0
 
 dev_dependencies:
@@ -38,13 +41,12 @@ dev_dependencies:
 
   flutter_lints: ^5.0.0
 
-  # App Icon Generator
   flutter_launcher_icons: ^0.14.4
 
 flutter:
   uses-material-design: true
 
-# Android App Icon Configuration
+# Android App Icon
 flutter_launcher_icons:
   android: true
   ios: false
