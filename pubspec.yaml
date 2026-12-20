@@ -1,4 +1,3 @@
-
 name: my_ktv_player
 description: Personal KTV Music Player for Android
 publish_to: "none"
@@ -39,5 +38,16 @@ dev_dependencies:
 
   flutter_lints: ^5.0.0
 
+  # App Icon Generator
+  flutter_launcher_icons: ^0.14.4
+
 flutter:
   uses-material-design: true
+
+# Android App Icon Configuration
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#101018"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
