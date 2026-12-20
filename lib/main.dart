@@ -1,15 +1,17 @@
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'package:youtube_player_iframe/youtube_player_iframe.dart'
     hide PlayerState;
-
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,14 +24,22 @@ const Color panel2 = Color(0xFF19233B);
 const Color blue = Color(0xFF27C5FF);
 const Color purple = Color(0xFF9B65FF);
 
+const List<String> myanmarLetters = [
+  'က','ခ','ဂ','ဃ','င','စ','ဆ','ဇ','ဈ','ဉ','ည',
+  'ဋ','ဌ','ဍ','ဎ','ဏ','တ','ထ','ဒ','ဓ','န',
+  'ပ','ဖ','ဗ','ဘ','မ','ယ','ရ','လ','ဝ','သ','ဟ','ဠ','အ'
+];
+
 class KTVSong {
-  final String name;
-  final String path;
-  final String type;
+  String name;
+  String path;
+  String artist;
+  String type;
 
   KTVSong({
     required this.name,
     required this.path,
+    this.artist = '',
     this.type = 'audio',
   });
 }
@@ -39,6 +49,20 @@ class LyricLine {
   final String text;
 
   LyricLine(this.time, this.text);
+}
+
+class YouTubeSong {
+  final String id;
+  final String title;
+  final String channel;
+  final String thumbnail;
+
+  YouTubeSong({
+    required this.id,
+    required this.title,
+    required this.channel,
+    required this.thumbnail,
+  });
 }
 
 class MyKTVPlayer extends StatelessWidget {
@@ -73,27 +97,33 @@ class KTVHome extends StatefulWidget {
 class _KTVHomeState extends State<KTVHome> {
   final AudioPlayer player = AudioPlayer();
 
-  final List<KTVSong> queue = [];
-  final List<KTVSong> videos = [];
+  final List<KTVSong> library = [];
+  final List<YouTubeSong> youtubeResults = [];
   final List<LyricLine> lyrics = [];
 
   int selectedIndex = 0;
   int pageIndex = 0;
+  int activeLyricIndex = -1;
 
   bool loading = false;
+  bool searching = false;
   bool repeatOne = false;
   bool repeatAll = false;
   bool landscape = false;
 
-  String? currentVideo;
-  String youtubeId = '';
-  String searchText = '';
   String currentTitle = 'No song selected';
+  String currentArtist = '';
+  String searchText = '';
+  String selectedLetter = '';
+  String youtubeQuery = '';
+  String youtubeId = '';
+  String youtubeApiKey = '';
 
   VideoPlayerController? videoController;
   YoutubePlayerController? youtubeController;
 
   StreamSubscription<ProcessingState>? processingSubscription;
+  StreamSubscription<Duration>? positionSubscription;
 
   double musicVolume = 0.8;
   double micVolume = 0.7;
@@ -103,6 +133,7 @@ class _KTVHomeState extends State<KTVHome> {
   @override
   void initState() {
     super.initState();
+    _loadSettings();
 
     processingSubscription =
         player.processingStateStream.listen((state) {
@@ -110,25 +141,134 @@ class _KTVHomeState extends State<KTVHome> {
         _playNext();
       }
     });
+
+    positionSubscription = player.positionStream.listen((position) {
+      if (lyrics.isEmpty) return;
+
+      int active = -1;
+      for (int i = 0; i < lyrics.length; i++) {
+        if (position >= lyrics[i].time) {
+          active = i;
+        } else {
+          break;
+        }
+      }
+
+      if (active != activeLyricIndex && mounted) {
+        setState(() => activeLyricIndex = active);
+      }
+    });
+  }
+
+  Future<void> _loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    if (!mounted) return;
+
+    setState(() {
+      youtubeApiKey = prefs.getString('youtube_api_key') ?? '';
+    });
   }
 
   @override
   void dispose() {
     processingSubscription?.cancel();
+    positionSubscription?.cancel();
     player.dispose();
     videoController?.dispose();
     youtubeController?.close();
     super.dispose();
   }
 
+  Future<void> _saveApiKey(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('youtube_api_key', key.trim());
+
+    if (!mounted) return;
+
+    setState(() => youtubeApiKey = key.trim());
+  }
+
+  Future<void> _editApiKey() async {
+    final controller = TextEditingController(text: youtubeApiKey);
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('YouTube API Key'),
+        content: TextField(
+          controller: controller,
+          obscureText: true,
+          decoration: const InputDecoration(
+            hintText: 'Enter YouTube Data API v3 Key',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == null) return;
+
+    await _saveApiKey(result);
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('YouTube API Key saved on this device.')),
+    );
+  }
+
   Future<void> _pickAudio() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'],
+      allowedExtensions: [
+        'mp3','wav','m4a','aac','flac','ogg'
+      ],
       allowMultiple: true,
     );
 
     if (result == null) return;
+
+    final artistController = TextEditingController();
+
+    final artist = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Artist Name'),
+        content: TextField(
+          controller: artistController,
+          decoration: const InputDecoration(
+            hintText: 'Enter singer name (optional)',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('Skip'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(
+              context,
+              artistController.text.trim(),
+            ),
+            child: const Text('Add Songs'),
+          ),
+        ],
+      ),
+    );
+
+    if (artist == null) return;
 
     final added = <KTVSong>[];
 
@@ -138,37 +278,73 @@ class _KTVHomeState extends State<KTVHome> {
       added.add(KTVSong(
         name: file.name,
         path: file.path!,
+        artist: artist,
       ));
     }
 
     if (!mounted) return;
 
     setState(() {
-      queue.addAll(added);
+      library.addAll(added);
+      pageIndex = 1;
     });
 
-    if (queue.isNotEmpty && player.processingState == ProcessingState.idle) {
+    if (library.isNotEmpty &&
+        player.processingState == ProcessingState.idle) {
       await _playSong(0);
     }
+  }
+
+  Future<void> _editArtist(int index) async {
+    if (index < 0 || index >= library.length) return;
+
+    final controller = TextEditingController(
+      text: library[index].artist,
+    );
+
+    final artist = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Edit Artist'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            hintText: 'Singer name',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(
+              context,
+              controller.text.trim(),
+            ),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (artist == null) return;
+
+    setState(() {
+      library[index].artist = artist;
+    });
   }
 
   Future<void> _pickVideo() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['mp4', 'mkv', 'mov', 'avi'],
+      allowedExtensions: ['mp4','mkv','mov','avi'],
     );
 
     if (result == null || result.files.single.path == null) return;
 
     final file = result.files.single;
-
-    setState(() {
-      videos.add(KTVSong(
-        name: file.name,
-        path: file.path!,
-        type: 'video',
-      ));
-    });
 
     await _playVideo(file.path!, file.name);
   }
@@ -176,7 +352,7 @@ class _KTVHomeState extends State<KTVHome> {
   Future<void> _pickLyrics() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['lrc', 'txt'],
+      allowedExtensions: ['lrc','txt'],
       withData: true,
     );
 
@@ -185,44 +361,57 @@ class _KTVHomeState extends State<KTVHome> {
     final file = result.files.single;
     String content = '';
 
-    if (file.bytes != null) {
-      content = String.fromCharCodes(file.bytes!);
-    } else if (file.path != null) {
-      content = await File(file.path!).readAsString();
+    try {
+      if (file.bytes != null) {
+        content = utf8.decode(file.bytes!, allowMalformed: true);
+      } else if (file.path != null) {
+        content = await File(file.path!).readAsString();
+      }
+    } catch (e) {
+      _message('Cannot read lyrics: $e');
+      return;
     }
 
     _parseLyrics(content);
 
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Lyrics loaded')),
+    _message(
+      lyrics.isEmpty
+          ? 'No valid timestamped lyrics found.'
+          : 'Loaded ${lyrics.length} lyric lines.',
     );
   }
 
   void _parseLyrics(String content) {
     final parsed = <LyricLine>[];
-    final regex = RegExp(r'\[(\d{2}):(\d{2})(?:\.(\d{1,3}))?\](.*)');
+
+    final regex = RegExp(
+      r'\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\](.*)',
+    );
 
     for (final line in content.split('\n')) {
       final match = regex.firstMatch(line.trim());
       if (match == null) continue;
 
-      final minutes = int.parse(match.group(1)!);
-      final seconds = int.parse(match.group(2)!);
+      final minutes = int.tryParse(match.group(1) ?? '') ?? 0;
+      final seconds = int.tryParse(match.group(2) ?? '') ?? 0;
       final fraction = match.group(3) ?? '0';
 
-      final milliseconds =
-          int.parse(fraction.padRight(3, '0').substring(0, 3));
+      final milliseconds = int.parse(
+        fraction.padRight(3, '0').substring(0, 3),
+      );
 
-      parsed.add(LyricLine(
-        Duration(
-          minutes: minutes,
-          seconds: seconds,
-          milliseconds: milliseconds,
+      parsed.add(
+        LyricLine(
+          Duration(
+            minutes: minutes,
+            seconds: seconds,
+            milliseconds: milliseconds,
+          ),
+          match.group(4)?.trim() ?? '',
         ),
-        match.group(4)?.trim() ?? '',
-      ));
+      );
     }
 
     parsed.sort((a, b) => a.time.compareTo(b.time));
@@ -231,35 +420,81 @@ class _KTVHomeState extends State<KTVHome> {
       lyrics
         ..clear()
         ..addAll(parsed);
+      activeLyricIndex = -1;
     });
   }
 
   Future<void> _playSong(int index) async {
-    if (index < 0 || index >= queue.length) return;
+    if (index < 0 || index >= library.length) return;
+
+    await _stopOtherPlayers();
 
     setState(() {
       selectedIndex = index;
-      currentTitle = queue[index].name;
+      currentTitle = library[index].name;
+      currentArtist = library[index].artist;
       loading = true;
+      pageIndex = 0;
     });
 
     try {
-      await player.setFilePath(queue[index].path);
+      await player.setFilePath(library[index].path);
       await player.setVolume(musicVolume);
       await player.play();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Cannot play file: $e')),
-        );
-      }
+      _message('Cannot play file: $e');
     } finally {
       if (mounted) setState(() => loading = false);
     }
   }
 
+  Future<void> _stopOtherPlayers() async {
+    await videoController?.pause();
+
+    if (youtubeController != null) {
+      await youtubeController!.pauseVideo();
+    }
+  }
+
+  Future<void> _togglePlay() async {
+    if (youtubeController != null) {
+      await youtubeController!.playVideo();
+      return;
+    }
+
+    if (videoController != null &&
+        videoController!.value.isInitialized) {
+      final controller = videoController!;
+
+      if (controller.value.isPlaying) {
+        await controller.pause();
+      } else {
+        await controller.play();
+      }
+
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (player.playing) {
+      await player.pause();
+    } else if (library.isNotEmpty) {
+      if (player.processingState == ProcessingState.idle) {
+        await _playSong(selectedIndex);
+      } else {
+        await player.play();
+      }
+    }
+  }
+
+  Future<void> _pauseAll() async {
+    await player.pause();
+    await videoController?.pause();
+    await youtubeController?.pauseVideo();
+  }
+
   Future<void> _playNext() async {
-    if (queue.isEmpty) return;
+    if (library.isEmpty) return;
 
     if (repeatOne) {
       await _playSong(selectedIndex);
@@ -268,7 +503,7 @@ class _KTVHomeState extends State<KTVHome> {
 
     int next = selectedIndex + 1;
 
-    if (next >= queue.length) {
+    if (next >= library.length) {
       if (repeatAll) {
         next = 0;
       } else {
@@ -280,11 +515,9 @@ class _KTVHomeState extends State<KTVHome> {
   }
 
   Future<void> _playPrevious() async {
-    if (queue.isEmpty) return;
+    if (library.isEmpty) return;
 
-    final position = player.position;
-
-    if (position.inSeconds > 3) {
+    if (player.position.inSeconds > 3) {
       await player.seek(Duration.zero);
       return;
     }
@@ -292,58 +525,41 @@ class _KTVHomeState extends State<KTVHome> {
     int previous = selectedIndex - 1;
 
     if (previous < 0) {
-      if (repeatAll) {
-        previous = queue.length - 1;
-      } else {
-        previous = 0;
-      }
+      previous = repeatAll ? library.length - 1 : 0;
     }
 
     await _playSong(previous);
   }
 
-  Future<void> _togglePlay() async {
-    if (player.playing) {
-      await player.pause();
-    } else if (queue.isNotEmpty) {
-      if (player.processingState == ProcessingState.idle) {
-        await _playSong(selectedIndex);
-      } else {
-        await player.play();
-      }
-    }
-  }
+  void _playNextInQueue(int index) {
+    if (index < 0 || index >= library.length ||
+        index == selectedIndex) return;
 
-  Future<void> _playNextInQueue(int index) async {
-    if (index == selectedIndex || index >= queue.length) return;
-
-    final song = queue.removeAt(index);
-    final insertAt = selectedIndex + 1;
-
-    queue.insert(
-      insertAt > queue.length ? queue.length : insertAt,
-      song,
-    );
-
-    setState(() {});
+    setState(() {
+      final song = library.removeAt(index);
+      final insertAt = selectedIndex + 1;
+      library.insert(
+        insertAt > library.length ? library.length : insertAt,
+        song,
+      );
+    });
   }
 
   void _removeSong(int index) {
-    if (index < 0 || index >= queue.length) return;
+    if (index < 0 || index >= library.length) return;
 
     setState(() {
-      queue.removeAt(index);
+      library.removeAt(index);
 
-      if (queue.isEmpty) {
+      if (library.isEmpty) {
         selectedIndex = 0;
         currentTitle = 'No song selected';
+        currentArtist = '';
         player.stop();
       } else if (index < selectedIndex) {
         selectedIndex--;
       } else if (index == selectedIndex) {
-        if (selectedIndex >= queue.length) {
-          selectedIndex = queue.length - 1;
-        }
+        selectedIndex = selectedIndex.clamp(0, library.length - 1);
         _playSong(selectedIndex);
       }
     });
@@ -353,126 +569,157 @@ class _KTVHomeState extends State<KTVHome> {
     player.stop();
 
     setState(() {
-      queue.clear();
+      library.clear();
       selectedIndex = 0;
       currentTitle = 'No song selected';
+      currentArtist = '';
     });
   }
 
   Future<void> _playVideo(String path, String title) async {
+    await player.pause();
+    await youtubeController?.pauseVideo();
     await videoController?.dispose();
 
     final controller = VideoPlayerController.file(File(path));
 
     setState(() {
-      currentVideo = path;
-      currentTitle = title;
-      pageIndex = 0;
       videoController = controller;
+      youtubeController = null;
+      youtubeId = '';
+      currentTitle = title;
+      currentArtist = 'Local Video';
+      pageIndex = 0;
     });
 
     try {
       await controller.initialize();
       await controller.setLooping(false);
       await controller.play();
+
       if (mounted) setState(() {});
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Video error: $e')),
-        );
-      }
+      _message('Video error: $e');
     }
   }
 
-  String? _extractYoutubeId(String input) {
-    final value = input.trim();
+  Future<void> _searchYouTube() async {
+    final query = youtubeQuery.trim();
 
-    if (RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(value)) {
-      return value;
-    }
-
-    final uri = Uri.tryParse(value);
-    if (uri == null) return null;
-
-    if (uri.host.contains('youtu.be')) {
-      return uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
-    }
-
-    if (uri.host.contains('youtube.com')) {
-      if (uri.queryParameters['v'] != null) {
-        return uri.queryParameters['v'];
-      }
-
-      final parts = uri.pathSegments;
-      final index = parts.indexOf('embed');
-
-      if (index >= 0 && index + 1 < parts.length) {
-        return parts[index + 1];
-      }
-    }
-
-    return null;
-  }
-
-  Future<void> _openYoutube() async {
-    final input = await showDialog<String>(
-      context: context,
-      builder: (context) {
-        final controller = TextEditingController();
-
-        return AlertDialog(
-          backgroundColor: panel,
-          title: const Text('YouTube Video'),
-          content: TextField(
-            controller: controller,
-            decoration: const InputDecoration(
-              hintText: 'Paste YouTube URL or Video ID',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, controller.text),
-              child: const Text('Open'),
-            ),
-          ],
-        );
-      },
-    );
-
-    if (input == null || input.isEmpty) return;
-
-    final id = _extractYoutubeId(input);
-
-    if (id == null || id.length != 11) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Invalid YouTube URL or Video ID')),
-      );
+    if (query.isEmpty) {
+      _message('Enter a song or singer name.');
       return;
     }
 
+    if (youtubeApiKey.isEmpty) {
+      await _editApiKey();
+      if (youtubeApiKey.isEmpty) return;
+    }
+
+    setState(() {
+      searching = true;
+      youtubeResults.clear();
+    });
+
+    try {
+      final uri = Uri.https(
+        'www.googleapis.com',
+        '/youtube/v3/search',
+        {
+          'part': 'snippet',
+          'type': 'video',
+          'maxResults': '20',
+          'q': query,
+          'regionCode': 'MM',
+          'relevanceLanguage': 'my',
+          'safeSearch': 'moderate',
+          'key': youtubeApiKey,
+        },
+      );
+
+      final response = await http.get(uri).timeout(
+        const Duration(seconds: 25),
+      );
+
+      final data = jsonDecode(response.body);
+
+      if (response.statusCode != 200) {
+        final error = data['error']?['message'] ??
+            'YouTube API request failed.';
+        throw Exception(error);
+      }
+
+      final items = data['items'] as List? ?? [];
+
+      final results = <YouTubeSong>[];
+
+      for (final item in items) {
+        final id = item['id']?['videoId'];
+        final snippet = item['snippet'];
+
+        if (id == null || snippet == null) continue;
+
+        final thumbnails = snippet['thumbnails'];
+        final thumbnail = thumbnails?['medium']?['url'] ??
+            thumbnails?['default']?['url'] ??
+            '';
+
+        results.add(
+          YouTubeSong(
+            id: id.toString(),
+            title: snippet['title']?.toString() ?? 'Unknown',
+            channel: snippet['channelTitle']?.toString() ?? '',
+            thumbnail: thumbnail.toString(),
+          ),
+        );
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        youtubeResults.addAll(results);
+        pageIndex = 7;
+      });
+
+      if (results.isEmpty) {
+        _message('No YouTube videos found.');
+      }
+    } catch (e) {
+      _message('YouTube Search Error: $e');
+    } finally {
+      if (mounted) setState(() => searching = false);
+    }
+  }
+
+  Future<void> _playYouTube(YouTubeSong song) async {
+    await player.pause();
+    await videoController?.pause();
+    await videoController?.dispose();
+
     await youtubeController?.close();
 
-    youtubeController = YoutubePlayerController.fromVideoId(
-      videoId: id,
-      autoPlay: true,
+    final controller = YoutubePlayerController.fromVideoId(
+      videoId: song.id,
+      autoPlay: false,
       params: const YoutubePlayerParams(
         showControls: true,
         showFullscreenButton: true,
         playsInline: true,
+        strictRelatedVideos: true,
       ),
     );
 
     setState(() {
-      youtubeId = id;
-      currentTitle = 'YouTube Video';
+      youtubeController = controller;
+      youtubeId = song.id;
+      currentTitle = song.title;
+      currentArtist = song.channel;
+      videoController = null;
       pageIndex = 0;
     });
+
+    // The user selects the video first. Playback starts through
+    // the official YouTube player's own controls.
   }
 
   Future<void> _toggleLandscape() async {
@@ -500,6 +747,45 @@ class _KTVHomeState extends State<KTVHome> {
     }
 
     if (mounted) setState(() {});
+  }
+
+  void _cycleRepeat() {
+    setState(() {
+      if (!repeatOne && !repeatAll) {
+        repeatOne = true;
+        repeatAll = false;
+      } else if (repeatOne) {
+        repeatOne = false;
+        repeatAll = true;
+      } else {
+        repeatOne = false;
+        repeatAll = false;
+      }
+    });
+  }
+
+  void _message(String message) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  List<KTVSong> get filteredSongs {
+    return library.where((song) {
+      final query = searchText.toLowerCase().trim();
+
+      final matchesText = query.isEmpty ||
+          song.name.toLowerCase().contains(query) ||
+          song.artist.toLowerCase().contains(query);
+
+      final matchesLetter = selectedLetter.isEmpty ||
+          song.name.startsWith(selectedLetter) ||
+          song.artist.startsWith(selectedLetter);
+
+      return matchesText && matchesLetter;
+    }).toList();
   }
 
   Future<void> _confirmExit() async {
@@ -547,9 +833,7 @@ class _KTVHomeState extends State<KTVHome> {
                     child: Row(
                       children: [
                         if (wide) _sidebar(),
-                        Expanded(
-                          child: _pageContent(wide),
-                        ),
+                        Expanded(child: _pageContent(wide)),
                         if (wide) _queuePanel(),
                       ],
                     ),
@@ -567,40 +851,35 @@ class _KTVHomeState extends State<KTVHome> {
 
   Widget _topBar() {
     return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: const BoxDecoration(
-        color: panel,
-        border: Border(
-          bottom: BorderSide(color: Colors.white10),
-        ),
-      ),
+      height: 62,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      color: panel,
       child: Row(
         children: [
           const Icon(Icons.graphic_eq, color: blue, size: 30),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           const Text(
             'MY KTV PLAYER',
             style: TextStyle(
               fontWeight: FontWeight.bold,
-              letterSpacing: 1.3,
+              letterSpacing: 1.1,
             ),
           ),
           const Spacer(),
           IconButton(
-            tooltip: 'TV Fullscreen',
-            onPressed: _toggleLandscape,
-            icon: const Icon(Icons.screen_rotation_alt),
-          ),
-          IconButton(
-            tooltip: 'YouTube',
-            onPressed: _openYoutube,
-            icon: const Icon(Icons.smart_display, color: Colors.red),
+            tooltip: 'YouTube Search',
+            onPressed: () => setState(() => pageIndex = 7),
+            icon: const Icon(Icons.search, color: Colors.red),
           ),
           IconButton(
             tooltip: 'Import Video',
             onPressed: _pickVideo,
             icon: const Icon(Icons.video_library_outlined),
+          ),
+          IconButton(
+            tooltip: 'TV Fullscreen',
+            onPressed: _toggleLandscape,
+            icon: const Icon(Icons.screen_rotation_alt),
           ),
         ],
       ),
@@ -609,19 +888,19 @@ class _KTVHomeState extends State<KTVHome> {
 
   Widget _sidebar() {
     return Container(
-      width: 190,
+      width: 185,
       color: panel,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(height: 12),
-          _navItem(Icons.home_rounded, 'Home', 0),
-          _navItem(Icons.library_music, 'Music Library', 1),
+          _navItem(Icons.home, 'Home', 0),
+          _navItem(Icons.library_music, 'Local Library', 1),
           _navItem(Icons.queue_music, 'Queue', 2),
           _navItem(Icons.lyrics, 'Lyrics', 3),
           _navItem(Icons.mic, 'Mic Control', 4),
           _navItem(Icons.auto_awesome, 'AI Vocal', 5),
+          _navItem(Icons.smart_display, 'YouTube Search', 7),
           _navItem(Icons.settings, 'Settings', 6),
           const Spacer(),
           const Text(
@@ -637,7 +916,7 @@ class _KTVHomeState extends State<KTVHome> {
     final active = pageIndex == index;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 3),
       child: ListTile(
         dense: true,
         selected: active,
@@ -653,7 +932,7 @@ class _KTVHomeState extends State<KTVHome> {
           label,
           style: TextStyle(
             color: active ? blue : Colors.white70,
-            fontSize: 13,
+            fontSize: 12,
           ),
         ),
         onTap: () => setState(() => pageIndex = index),
@@ -675,6 +954,8 @@ class _KTVHomeState extends State<KTVHome> {
         return _aiPage();
       case 6:
         return _settingsPage();
+      case 7:
+        return _youtubePage();
       default:
         return _homePage(wide);
     }
@@ -682,59 +963,55 @@ class _KTVHomeState extends State<KTVHome> {
 
   Widget _homePage(bool wide) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
             'Welcome to My KTV',
-            style: TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 5),
           const Text(
             'Your personal karaoke entertainment system',
             style: TextStyle(color: Colors.white54),
           ),
-          const SizedBox(height: 22),
-          if (currentVideo != null || youtubeId.isNotEmpty)
-            _videoArea()
-          else
-            _heroCard(),
-          const SizedBox(height: 22),
+          const SizedBox(height: 18),
+          _nowPlayingArea(),
+          const SizedBox(height: 20),
           const Text(
             'KARAOKE SOURCES',
             style: TextStyle(
               color: blue,
               fontWeight: FontWeight.bold,
-              letterSpacing: 1,
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           GridView.count(
             crossAxisCount: wide ? 3 : 2,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            childAspectRatio: 1.5,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
+            childAspectRatio: 1.55,
             children: [
               _featureCard(
                 Icons.library_music,
                 'Local Music',
-                'Import MP3 / Audio',
+                'Import audio files',
                 _pickAudio,
               ),
               _featureCard(
                 Icons.video_library,
                 'Local Video',
-                'Import MP4 Karaoke',
+                'Import karaoke video',
                 _pickVideo,
               ),
               _featureCard(
                 Icons.smart_display,
                 'YouTube',
-                'Official Embedded Player',
-                _openYoutube,
+                'Search inside app',
+                () => setState(() => pageIndex = 7),
               ),
               _featureCard(
                 Icons.lyrics,
@@ -744,51 +1021,108 @@ class _KTVHomeState extends State<KTVHome> {
               ),
             ],
           ),
-          const SizedBox(height: 22),
-          _sectionTitle('Recently Added'),
-          if (queue.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(20),
-              child: Text(
-                'No songs yet. Import local music to get started.',
-                style: TextStyle(color: Colors.white54),
-              ),
+          const SizedBox(height: 20),
+          const Text(
+            'Recently Added',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+          ),
+          const SizedBox(height: 8),
+          if (library.isEmpty)
+            const Text(
+              'No local songs imported yet.',
+              style: TextStyle(color: Colors.white54),
             )
           else
-            ...queue.take(5).toList().asMap().entries.map(
-              (entry) => _songTile(
-                entry.value,
-                entry.key,
-                compact: true,
-              ),
-            ),
+            ...library.take(5).toList().asMap().entries.map((entry) {
+              final index = entry.key;
+              return _songTile(entry.value, index);
+            }),
         ],
       ),
     );
   }
 
-  Widget _heroCard() {
+  Widget _nowPlayingArea() {
+    if (youtubeController != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: YoutubePlayer(
+          controller: youtubeController!,
+          aspectRatio: 16 / 9,
+        ),
+      );
+    }
+
+    if (videoController != null) {
+      final controller = videoController!;
+
+      if (!controller.value.isInitialized) {
+        return const SizedBox(
+          height: 180,
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: AspectRatio(
+          aspectRatio: controller.value.aspectRatio,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              VideoPlayer(controller),
+              IconButton.filled(
+                iconSize: 34,
+                onPressed: () async {
+                  if (controller.value.isPlaying) {
+                    await controller.pause();
+                  } else {
+                    await controller.play();
+                  }
+                  if (mounted) setState(() {});
+                },
+                icon: Icon(
+                  controller.value.isPlaying
+                      ? Icons.pause
+                      : Icons.play_arrow,
+                ),
+              ),
+              Positioned(
+                bottom: 0,
+                left: 8,
+                right: 8,
+                child: VideoProgressIndicator(
+                  controller,
+                  allowScrubbing: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Container(
+      height: 150,
       width: double.infinity,
-      height: 155,
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
         gradient: const LinearGradient(
           colors: [Color(0xFF123A68), Color(0xFF43246D)],
         ),
       ),
-      padding: const EdgeInsets.all(20),
-      child: const Column(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.graphic_eq, size: 35, color: blue),
-          SizedBox(height: 10),
-          Text(
+          const Icon(Icons.graphic_eq, color: blue, size: 35),
+          const SizedBox(height: 8),
+          const Text(
             'SING YOUR FAVORITE SONGS',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
-          Text(
+          const Text(
             'Music • Video • Lyrics • Karaoke',
             style: TextStyle(color: Colors.white70),
           ),
@@ -804,8 +1138,8 @@ class _KTVHomeState extends State<KTVHome> {
     VoidCallback action,
   ) {
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
       onTap: action,
+      borderRadius: BorderRadius.circular(14),
       child: Container(
         decoration: BoxDecoration(
           color: panel,
@@ -818,79 +1152,11 @@ class _KTVHomeState extends State<KTVHome> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(icon, color: blue, size: 27),
-            const SizedBox(height: 9),
-            Text(
-              title,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
+            const SizedBox(height: 8),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
             Text(
               subtitle,
-              style: const TextStyle(
-                color: Colors.white54,
-                fontSize: 10,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _videoArea() {
-    if (youtubeController != null) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: YoutubePlayer(
-          controller: youtubeController!,
-          aspectRatio: 16 / 9,
-        ),
-      );
-    }
-
-    final controller = videoController;
-
-    if (controller == null || !controller.value.isInitialized) {
-      return Container(
-        height: 180,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Colors.black,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: const CircularProgressIndicator(),
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: AspectRatio(
-        aspectRatio: controller.value.aspectRatio,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            VideoPlayer(controller),
-            IconButton.filled(
-              onPressed: () {
-                setState(() {
-                  controller.value.isPlaying
-                      ? controller.pause()
-                      : controller.play();
-                });
-              },
-              icon: Icon(
-                controller.value.isPlaying
-                    ? Icons.pause
-                    : Icons.play_arrow,
-              ),
-            ),
-            Positioned(
-              bottom: 4,
-              left: 8,
-              right: 8,
-              child: VideoProgressIndicator(
-                controller,
-                allowScrubbing: true,
-              ),
+              style: const TextStyle(color: Colors.white54, fontSize: 10),
             ),
           ],
         ),
@@ -899,20 +1165,18 @@ class _KTVHomeState extends State<KTVHome> {
   }
 
   Widget _libraryPage() {
-    final filtered = queue.where((song) {
-      return song.name.toLowerCase().contains(searchText.toLowerCase());
-    }).toList();
+    final filtered = filteredSongs;
 
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: Column(
         children: [
           Row(
             children: [
               const Expanded(
                 child: Text(
-                  'Music Library',
-                  style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+                  'Local Music Library',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
                 ),
               ),
               IconButton.filled(
@@ -921,11 +1185,10 @@ class _KTVHomeState extends State<KTVHome> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
           TextField(
             onChanged: (value) => setState(() => searchText = value),
             decoration: InputDecoration(
-              hintText: 'Search song or singer name',
+              hintText: 'Search song or singer',
               prefixIcon: const Icon(Icons.search),
               filled: true,
               fillColor: panel,
@@ -935,20 +1198,54 @@ class _KTVHomeState extends State<KTVHome> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 42,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 5),
+                  child: ChoiceChip(
+                    label: const Text('All'),
+                    selected: selectedLetter.isEmpty,
+                    onSelected: (_) => setState(() {
+                      selectedLetter = '';
+                    }),
+                  ),
+                ),
+                ...myanmarLetters.map((letter) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 5),
+                    child: ChoiceChip(
+                      label: Text(letter),
+                      selected: selectedLetter == letter,
+                      onSelected: (_) => setState(() {
+                        selectedLetter =
+                            selectedLetter == letter ? '' : letter;
+                      }),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              '${filtered.length} songs',
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
+            ),
+          ),
           Expanded(
             child: filtered.isEmpty
-                ? const Center(
-                    child: Text(
-                      'No songs found',
-                      style: TextStyle(color: Colors.white54),
-                    ),
-                  )
+                ? const Center(child: Text('No songs found'))
                 : ListView.builder(
                     itemCount: filtered.length,
                     itemBuilder: (context, index) {
                       final song = filtered[index];
-                      final originalIndex = queue.indexOf(song);
+                      final originalIndex = library.indexOf(song);
                       return _songTile(song, originalIndex);
                     },
                   ),
@@ -958,23 +1255,20 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
-  Widget _songTile(
-    KTVSong song,
-    int index, {
-    bool compact = false,
-  }) {
-    final active = index == selectedIndex;
+  Widget _songTile(KTVSong song, int index) {
+    final active = index == selectedIndex &&
+        youtubeController == null &&
+        videoController == null;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 7),
+      margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
         color: active ? blue.withValues(alpha: 0.12) : panel,
         borderRadius: BorderRadius.circular(11),
       ),
       child: ListTile(
-        dense: compact,
         leading: Icon(
-          song.type == 'video' ? Icons.video_file : Icons.music_note,
+          Icons.music_note,
           color: active ? blue : Colors.white60,
         ),
         title: Text(
@@ -986,19 +1280,141 @@ class _KTVHomeState extends State<KTVHome> {
             fontWeight: active ? FontWeight.bold : FontWeight.normal,
           ),
         ),
+        subtitle: Text(
+          song.artist.isEmpty ? 'Artist not assigned' : song.artist,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         onTap: () => _playSong(index),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {
             if (value == 'play') _playSong(index);
             if (value == 'next') _playNextInQueue(index);
+            if (value == 'artist') _editArtist(index);
             if (value == 'remove') _removeSong(index);
           },
           itemBuilder: (context) => const [
             PopupMenuItem(value: 'play', child: Text('Play Now')),
             PopupMenuItem(value: 'next', child: Text('Play Next')),
+            PopupMenuItem(value: 'artist', child: Text('Edit Artist')),
             PopupMenuItem(value: 'remove', child: Text('Remove')),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _youtubePage() {
+    return Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.smart_display, color: Colors.red, size: 27),
+              SizedBox(width: 8),
+              Text(
+                'YouTube Karaoke Search',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            onChanged: (value) => youtubeQuery = value,
+            onSubmitted: (_) => _searchYouTube(),
+            decoration: InputDecoration(
+              hintText: 'Song name or singer name',
+              prefixIcon: const Icon(Icons.search),
+              filled: true,
+              fillColor: panel,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+              suffixIcon: IconButton(
+                onPressed: searching ? null : _searchYouTube,
+                icon: const Icon(Icons.arrow_forward),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Icon(Icons.info_outline, size: 15, color: Colors.white54),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  youtubeApiKey.isEmpty
+                      ? 'API Key required. Add it in Settings.'
+                      : 'Search using your YouTube Data API v3 key.',
+                  style: const TextStyle(
+                    color: Colors.white54,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (searching) const LinearProgressIndicator(),
+          Expanded(
+            child: youtubeResults.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Search for a song or artist.\nSelect a result to open it in the player.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white54),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: youtubeResults.length,
+                    itemBuilder: (context, index) {
+                      final song = youtubeResults[index];
+
+                      return Card(
+                        color: panel,
+                        margin: const EdgeInsets.only(bottom: 9),
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.all(8),
+                          leading: ClipRRect(
+                            borderRadius: BorderRadius.circular(7),
+                            child: SizedBox(
+                              width: 105,
+                              height: 65,
+                              child: song.thumbnail.isEmpty
+                                  ? const Icon(Icons.music_video)
+                                  : Image.network(
+                                      song.thumbnail,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) =>
+                                          const Icon(Icons.music_video),
+                                    ),
+                            ),
+                          ),
+                          title: Text(
+                            song.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          subtitle: Text(
+                            song.channel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: const Icon(
+                            Icons.play_circle_fill,
+                            color: blue,
+                            size: 30,
+                          ),
+                          onTap: () => _playYouTube(song),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -1007,17 +1423,17 @@ class _KTVHomeState extends State<KTVHome> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(15),
           child: Row(
             children: [
               const Expanded(
                 child: Text(
                   'Play Queue',
-                  style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                 ),
               ),
               TextButton(
-                onPressed: queue.isEmpty ? null : _clearQueue,
+                onPressed: library.isEmpty ? null : _clearQueue,
                 child: const Text('Clear All'),
               ),
               IconButton(
@@ -1028,15 +1444,16 @@ class _KTVHomeState extends State<KTVHome> {
           ),
         ),
         Expanded(
-          child: queue.isEmpty
+          child: library.isEmpty
               ? const Center(child: Text('Queue is empty'))
               : ReorderableListView.builder(
-                  itemCount: queue.length,
+                  itemCount: library.length,
                   onReorder: (oldIndex, newIndex) {
                     setState(() {
                       if (newIndex > oldIndex) newIndex--;
-                      final item = queue.removeAt(oldIndex);
-                      queue.insert(newIndex, item);
+
+                      final item = library.removeAt(oldIndex);
+                      library.insert(newIndex, item);
 
                       if (selectedIndex == oldIndex) {
                         selectedIndex = newIndex;
@@ -1051,7 +1468,7 @@ class _KTVHomeState extends State<KTVHome> {
                   },
                   itemBuilder: (context, index) {
                     return Container(
-                      key: ValueKey('${queue[index].path}-$index'),
+                      key: ValueKey('${library[index].path}-$index'),
                       margin: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 4,
@@ -1063,10 +1480,11 @@ class _KTVHomeState extends State<KTVHome> {
                       child: ListTile(
                         leading: Text('${index + 1}'),
                         title: Text(
-                          queue[index].name,
+                          library[index].name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
+                        subtitle: Text(library[index].artist),
                         onTap: () => _playSong(index),
                         trailing: IconButton(
                           icon: const Icon(Icons.close),
@@ -1085,13 +1503,13 @@ class _KTVHomeState extends State<KTVHome> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(15),
           child: Row(
             children: [
               const Expanded(
                 child: Text(
                   'Karaoke Lyrics',
-                  style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                 ),
               ),
               FilledButton.tonalIcon(
@@ -1111,46 +1529,28 @@ class _KTVHomeState extends State<KTVHome> {
                     style: TextStyle(color: Colors.white54),
                   ),
                 )
-              : StreamBuilder<Duration>(
-                  stream: player.positionStream,
-                  initialData: player.position,
-                  builder: (context, snapshot) {
-                    final position = snapshot.data ?? Duration.zero;
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  itemCount: lyrics.length,
+                  itemBuilder: (context, index) {
+                    final active = index == activeLyricIndex;
 
-                    int activeIndex = -1;
-
-                    for (int i = 0; i < lyrics.length; i++) {
-                      if (position >= lyrics[i].time) {
-                        activeIndex = i;
-                      } else {
-                        break;
-                      }
-                    }
-
-                    return ListView.builder(
-                      padding: const EdgeInsets.symmetric(vertical: 20),
-                      itemCount: lyrics.length,
-                      itemBuilder: (context, index) {
-                        final active = index == activeIndex;
-
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 12,
-                          ),
-                          child: Text(
-                            lyrics[index].text,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: active ? 23 : 16,
-                              fontWeight: active
-                                  ? FontWeight.bold
-                                  : FontWeight.normal,
-                              color: active ? blue : Colors.white38,
-                            ),
-                          ),
-                        );
-                      },
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 12,
+                      ),
+                      child: Text(
+                        lyrics[index].text,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: active ? 23 : 16,
+                          fontWeight: active
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                          color: active ? blue : Colors.white38,
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -1161,20 +1561,15 @@ class _KTVHomeState extends State<KTVHome> {
 
   Widget _micPage() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
             'Mic & Sound Control',
-            style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
           ),
-          const SizedBox(height: 8),
-          const Text(
-            'App sound controls and mixer preview',
-            style: TextStyle(color: Colors.white54),
-          ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 15),
           _sliderPanel(
             'Music Volume',
             musicVolume,
@@ -1185,19 +1580,19 @@ class _KTVHomeState extends State<KTVHome> {
             Icons.volume_up,
           ),
           _sliderPanel(
-            'Mic Volume',
+            'Mic Volume (UI only)',
             micVolume,
             (value) => setState(() => micVolume = value),
             Icons.mic,
           ),
           _sliderPanel(
-            'Echo',
+            'Echo (UI only)',
             echoValue,
             (value) => setState(() => echoValue = value),
             Icons.graphic_eq,
           ),
           _sliderPanel(
-            'Reverb',
+            'Reverb (UI only)',
             reverbValue,
             (value) => setState(() => reverbValue = value),
             Icons.surround_sound,
@@ -1209,9 +1604,9 @@ class _KTVHomeState extends State<KTVHome> {
               borderRadius: BorderRadius.circular(12),
             ),
             child: const Text(
-              'Note: Mic Volume, Echo and Reverb are preview controls only. '
-              'They do not control the JBL PartyBox Encore 2 wireless mic. '
-              'The microphone connects directly to the JBL speaker.',
+              'Music Volume controls app audio. Mic Volume, Echo and Reverb '
+              'are display controls only and do not control the JBL PartyBox '
+              'wireless microphone.',
               style: TextStyle(color: Colors.orangeAccent, fontSize: 12),
             ),
           ),
@@ -1227,8 +1622,8 @@ class _KTVHomeState extends State<KTVHome> {
     IconData icon,
   ) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 13),
-      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
         color: panel,
         borderRadius: BorderRadius.circular(14),
@@ -1255,56 +1650,75 @@ class _KTVHomeState extends State<KTVHome> {
   }
 
   Widget _aiPage() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.auto_awesome,
-              size: 65,
-              color: purple,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.auto_awesome, size: 65, color: purple),
+          const SizedBox(height: 15),
+          const Text(
+            'Local AI Vocal Remover',
+            style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Offline AI vocal separation engine is not connected yet.\n\n'
+            'The next development stage requires a compatible ONNX '
+            'separation model and audio-processing pipeline.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white60),
+          ),
+          const SizedBox(height: 20),
+          const Chip(
+            avatar: Icon(Icons.construction),
+            label: Text('AI Engine Not Integrated'),
+          ),
+          const SizedBox(height: 15),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(15),
+            decoration: BoxDecoration(
+              color: panel,
+              borderRadius: BorderRadius.circular(13),
             ),
-            const SizedBox(height: 16),
-            const Text(
-              'AI Vocal Remover',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            child: const Text(
+              'Planned processing:\n'
+              '1. Select a local audio file.\n'
+              '2. Run vocal separation on device.\n'
+              '3. Save original audio and instrumental output.\n'
+              '4. Discard the temporary vocal-only stem.',
+              style: TextStyle(color: Colors.white70, height: 1.7),
             ),
-            const SizedBox(height: 10),
-            const Text(
-              'Online / Offline vocal separation is planned.\n'
-              'AI model and processing engine are not connected yet.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white54),
-            ),
-            const SizedBox(height: 18),
-            const Chip(
-              label: Text('Coming Soon'),
-              avatar: Icon(Icons.hourglass_empty),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Planned output: Original audio + Instrumental/Karaoke.\n'
-              'Temporary vocal stem will be discarded.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white38, fontSize: 12),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _settingsPage() {
     return ListView(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(17),
       children: [
         const Text(
           'Settings',
           style: TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
         ),
-        const SizedBox(height: 15),
+        const SizedBox(height: 12),
+        ListTile(
+          tileColor: panel,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          leading: const Icon(Icons.key, color: blue),
+          title: const Text('YouTube Data API v3 Key'),
+          subtitle: Text(
+            youtubeApiKey.isEmpty ? 'Not configured' : 'Saved on this device',
+          ),
+          trailing: const Icon(Icons.edit),
+          onTap: _editApiKey,
+        ),
+        const SizedBox(height: 10),
         ListTile(
           tileColor: panel,
           shape: RoundedRectangleBorder(
@@ -1351,38 +1765,90 @@ class _KTVHomeState extends State<KTVHome> {
     );
   }
 
-  void _cycleRepeat() {
-    setState(() {
-      if (!repeatOne && !repeatAll) {
-        repeatOne = true;
-        repeatAll = false;
-      } else if (repeatOne) {
-        repeatOne = false;
-        repeatAll = true;
-      } else {
-        repeatOne = false;
-        repeatAll = false;
-      }
-    });
-  }
-
-  Widget _sectionTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-    );
-  }
-
   Widget _bottomPlayer() {
+    final isVideo = videoController != null;
+    final isYoutube = youtubeController != null;
+
+    if (isYoutube) {
+      return Container(
+        color: panel,
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            const Icon(Icons.smart_display, color: Colors.red),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                currentTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Text(
+              'Use YouTube player controls',
+              style: TextStyle(color: Colors.white54, fontSize: 10),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isVideo) {
+      final controller = videoController!;
+
+      return Container(
+        color: panel,
+        padding: const EdgeInsets.all(10),
+        child: Row(
+          children: [
+            const Icon(Icons.video_file, color: blue),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                currentTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IconButton(
+              onPressed: () async {
+                await controller.seekTo(Duration.zero);
+                await controller.play();
+              },
+              icon: const Icon(Icons.skip_previous),
+            ),
+            IconButton.filled(
+              onPressed: () async {
+                if (controller.value.isPlaying) {
+                  await controller.pause();
+                } else {
+                  await controller.play();
+                }
+                if (mounted) setState(() {});
+              },
+              icon: Icon(
+                controller.value.isPlaying
+                    ? Icons.pause
+                    : Icons.play_arrow,
+              ),
+            ),
+            IconButton(
+              onPressed: () async {
+                await controller.seekTo(
+                  controller.value.position +
+                      const Duration(seconds: 10),
+                );
+              },
+              icon: const Icon(Icons.skip_next),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       color: panel,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1392,7 +1858,6 @@ class _KTVHomeState extends State<KTVHome> {
             builder: (context, snapshot) {
               final position = snapshot.data ?? Duration.zero;
               final total = player.duration ?? Duration.zero;
-
               final maxValue = total.inMilliseconds > 0
                   ? total.inMilliseconds.toDouble()
                   : 1.0;
@@ -1404,14 +1869,16 @@ class _KTVHomeState extends State<KTVHome> {
                         .toDouble()
                         .clamp(0, maxValue),
                     max: maxValue,
-                    onChanged: (value) {
-                      player.seek(
-                        Duration(milliseconds: value.round()),
-                      );
-                    },
+                    onChanged: total.inMilliseconds <= 0
+                        ? null
+                        : (value) {
+                            player.seek(
+                              Duration(milliseconds: value.round()),
+                            );
+                          },
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 7),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -1427,12 +1894,26 @@ class _KTVHomeState extends State<KTVHome> {
           Row(
             children: [
               const Icon(Icons.music_note, color: blue),
-              const SizedBox(width: 8),
+              const SizedBox(width: 7),
               Expanded(
-                child: Text(
-                  currentTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      currentTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      currentArtist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               IconButton(
@@ -1480,19 +1961,37 @@ class _KTVHomeState extends State<KTVHome> {
 
   String _formatTime(Duration duration) {
     final minutes = duration.inMinutes.remainder(60).toString();
-    final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+    final seconds = duration.inSeconds.remainder(60)
+        .toString()
+        .padLeft(2, '0');
     return '$minutes:$seconds';
   }
 
   Widget _bottomNavigation() {
-    const items = [
-      Icons.home,
-      Icons.library_music,
-      Icons.queue_music,
-      Icons.lyrics,
-      Icons.mic,
-      Icons.auto_awesome,
-      Icons.settings,
+    const destinations = [
+      NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
+      NavigationDestination(
+        icon: Icon(Icons.library_music),
+        label: 'Music',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.queue_music),
+        label: 'Queue',
+      ),
+      NavigationDestination(icon: Icon(Icons.lyrics), label: 'Lyrics'),
+      NavigationDestination(icon: Icon(Icons.mic), label: 'Mic'),
+      NavigationDestination(
+        icon: Icon(Icons.auto_awesome),
+        label: 'AI',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.settings),
+        label: 'Settings',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.smart_display),
+        label: 'YouTube',
+      ),
     ];
 
     return NavigationBar(
@@ -1500,21 +1999,13 @@ class _KTVHomeState extends State<KTVHome> {
       onDestinationSelected: (index) {
         setState(() => pageIndex = index);
       },
-      destinations: const [
-        NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
-        NavigationDestination(icon: Icon(Icons.library_music), label: 'Music'),
-        NavigationDestination(icon: Icon(Icons.queue_music), label: 'Queue'),
-        NavigationDestination(icon: Icon(Icons.lyrics), label: 'Lyrics'),
-        NavigationDestination(icon: Icon(Icons.mic), label: 'Mic'),
-        NavigationDestination(icon: Icon(Icons.auto_awesome), label: 'AI'),
-        NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
-      ],
+      destinations: destinations,
     );
   }
 
   Widget _queuePanel() {
     return Container(
-      width: 250,
+      width: 245,
       decoration: const BoxDecoration(
         color: panel,
         border: Border(left: BorderSide(color: Colors.white10)),
@@ -1522,7 +2013,7 @@ class _KTVHomeState extends State<KTVHome> {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(13),
             child: Row(
               children: [
                 const Expanded(
@@ -1534,12 +2025,12 @@ class _KTVHomeState extends State<KTVHome> {
                     ),
                   ),
                 ),
-                Text('${queue.length} songs'),
+                Text('${library.length} songs'),
               ],
             ),
           ),
           Expanded(
-            child: queue.isEmpty
+            child: library.isEmpty
                 ? const Center(
                     child: Text(
                       'Queue is empty',
@@ -1547,13 +2038,13 @@ class _KTVHomeState extends State<KTVHome> {
                     ),
                   )
                 : ListView.builder(
-                    itemCount: queue.length,
+                    itemCount: library.length,
                     itemBuilder: (context, index) {
                       return ListTile(
                         dense: true,
                         selected: index == selectedIndex,
                         title: Text(
-                          queue[index].name,
+                          library[index].name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1567,7 +2058,7 @@ class _KTVHomeState extends State<KTVHome> {
                   ),
           ),
           TextButton(
-            onPressed: queue.isEmpty ? null : _clearQueue,
+            onPressed: library.isEmpty ? null : _clearQueue,
             child: const Text('Clear Queue'),
           ),
         ],
