@@ -11,12 +11,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: my-ktv-player-build
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -24,14 +24,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+          java-version: '17'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -39,165 +36,54 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Restore Gradle Cache
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: platform-tools
+
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses
+          set -o pipefail
+
+      - name: Install Android API 36
+        run: |
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "platform-tools"
+
+      - name: Generate Android Project
+        run: |
+          if [ ! -d android ]; then
+            flutter create \
+              --platforms=android \
+              --org com.moetainyan \
+              --project-name my_ktv_player .
+          fi
+
+      - name: Flutter Doctor
+        run: flutter doctor -v
+
+      - name: Cache Gradle
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-global-v3-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'android/**/gradle-wrapper.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'pubspec.lock') }}
           restore-keys: |
-            gradle-global-v3-${{ runner.os }}-
-
-      - name: Generate Flutter Android Project
-        run: |
-          flutter create \
-            --platforms=android \
-            --org com.moetainyan \
-            --project-name my_ktv_player \
-            --android-language kotlin \
-            .
-
-      - name: Install Android SDK 36
-        run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
-
-      - name: Configure Global Android Compatibility
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          app = Path("android/app/build.gradle.kts")
-
-          if not app.exists():
-              raise SystemExit("Android app Gradle file not found")
-
-          content = app.read_text()
-
-          content = re.sub(
-              r'namespace\s*=\s*["\'][^"\']+["\']',
-              'namespace = "com.moetainyan.myktvplayer"',
-              content
-          )
-
-          content = re.sub(
-              r'applicationId\s*=\s*["\'][^"\']+["\']',
-              'applicationId = "com.moetainyan.myktvplayer"',
-              content
-          )
-
-          content = re.sub(
-              r'compileSdk\s*=\s*flutter\.compileSdkVersion',
-              'compileSdk = 36',
-              content
-          )
-
-          if not re.search(r'compileSdk\s*=\s*36', content):
-              raise SystemExit("Could not set app compileSdk to 36")
-
-          app.write_text(content)
-
-          root = Path("android/build.gradle.kts")
-
-          global_config = """
-          // Global Android SDK compatibility for Flutter plugins.
-          subprojects {
-              afterEvaluate {
-                  val androidExtension = extensions.findByName("android")
-
-                  if (androidExtension is com.android.build.gradle.LibraryExtension) {
-                      androidExtension.compileSdk = 36
-                  }
-
-                  if (androidExtension is com.android.build.gradle.ApplicationExtension) {
-                      androidExtension.compileSdk = 36
-                  }
-              }
-          }
-          """
-
-          root_content = root.read_text()
-
-          if "Global Android SDK compatibility" not in root_content:
-              root.write_text(root_content + "\n" + global_config)
-
-          print("Global Android compileSdk 36 configured")
-          print("Application ID configured")
-          PY
-
-      - name: Configure Gradle Repositories
-        run: |
-          mkdir -p ~/.gradle
-
-          cat > ~/.gradle/init.gradle <<'GRADLE'
-          beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/gradle-plugin")
-                  }
-                  maven {
-                      url = uri("https://maven.aliyun.com/repository/central")
-                  }
-                  google()
-                  gradlePluginPortal()
-              }
-          }
-
-          gradle.beforeProject { project ->
-              project.buildscript.repositories {
-                  maven {
-                      url = "https://maven.aliyun.com/repository/central"
-                  }
-                  maven {
-                      url = "https://maven.aliyun.com/repository/google"
-                  }
-                  google()
-                  mavenCentral()
-              }
-          }
-          GRADLE
-
-      - name: Configure ONNX ProGuard
-        run: |
-          mkdir -p android/app
-
-          cat > android/app/proguard-rules.pro <<'EOF'
-          -keep class ai.onnxruntime.** { *; }
-          -dontwarn ai.onnxruntime.**
-          EOF
+            gradle-${{ runner.os }}-
 
       - name: Get Flutter Dependencies
         run: flutter pub get
 
-      - name: Verify Global SDK Configuration
-        run: |
-          echo "Application configuration:"
-          grep -E 'compileSdk|applicationId|namespace' android/app/build.gradle.kts
-
-          echo "Global plugin configuration:"
-          grep -n "Global Android SDK compatibility" android/build.gradle.kts
-
       - name: Build Release APK
-        shell: bash
-        run: |
-          for attempt in 1 2 3; do
-            echo "Build attempt: $attempt"
-
-            if flutter build apk --release; then
-              echo "APK BUILD SUCCESSFUL"
-              exit 0
-            fi
-
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 30))
-            fi
-          done
-
-          echo "APK BUILD FAILED"
-          exit 1
+        run: flutter build apk --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
