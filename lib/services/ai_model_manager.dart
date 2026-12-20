@@ -1,4 +1,3 @@
-
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -34,10 +33,12 @@ class AIModelManager {
     }
   }
 
+  // IMPORT ONNX MODEL
   Future<String?> importModel() async {
+    // Android မှာ ONNX extension filter error မဖြစ်စေရန်
+    // FileType.any ကို အသုံးပြုထားသည်။
     final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['onnx'],
+      type: FileType.any,
       allowMultiple: false,
       withData: false,
     );
@@ -53,9 +54,13 @@ class AIModelManager {
       throw Exception('ရွေးထားသောဖိုင်ကို ဖတ်၍မရပါ။');
     }
 
-    if (p.basename(sourcePath).toLowerCase() !=
+    final selectedName = p.basename(sourcePath);
+
+    if (selectedName.toLowerCase() !=
         modelFileName.toLowerCase()) {
-      throw Exception('htdemucs_fp16weights.onnx ဖိုင်ကိုသာ ရွေးပါ။');
+      throw Exception(
+        'htdemucs_fp16weights.onnx ဖိုင်ကိုသာ ရွေးပါ။',
+      );
     }
 
     final source = File(sourcePath);
@@ -70,7 +75,8 @@ class AIModelManager {
       throw Exception('Model ဖိုင်အရွယ်အစား မမှန်ပါ။');
     }
 
-    final appDirectory = await getApplicationSupportDirectory();
+    final appDirectory =
+        await getApplicationSupportDirectory();
 
     final modelDirectory = Directory(
       p.join(appDirectory.path, 'ai_models'),
@@ -86,7 +92,6 @@ class AIModelManager {
     );
 
     final temporaryPath = '$destinationPath.tmp';
-
     final temporaryFile = File(temporaryPath);
 
     if (await temporaryFile.exists()) {
@@ -111,13 +116,18 @@ class AIModelManager {
     await temporaryFile.rename(destinationPath);
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_modelPathKey, destinationPath);
+
+    await prefs.setString(
+      _modelPathKey,
+      destinationPath,
+    );
 
     _modelPath = destinationPath;
 
     return destinationPath;
   }
 
+  // TEST ONNX MODEL
   Future<Map<String, dynamic>> testModel() async {
     final path = _modelPath;
 
@@ -155,6 +165,7 @@ class AIModelManager {
     }
   }
 
+  // DELETE MODEL
   Future<void> removeModel() async {
     final path = _modelPath;
 
@@ -167,6 +178,7 @@ class AIModelManager {
     }
 
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.remove(_modelPathKey);
 
     _modelPath = null;
