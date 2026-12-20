@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -430,7 +431,6 @@ class _KTVHomeState extends State<KTVHome> {
     });
   }
 
-  // Switch off the other playback engines before starting a new source.
   Future<void> _stopOtherPlayers({
     bool keepVideo = false,
     bool keepYouTube = false,
@@ -489,7 +489,6 @@ class _KTVHomeState extends State<KTVHome> {
 
   Future<void> _togglePlay() async {
     if (youtubeController != null) {
-      // YouTube playback is controlled by the official embedded player.
       await youtubeController!.playVideo();
       return;
     }
@@ -575,18 +574,22 @@ class _KTVHomeState extends State<KTVHome> {
       final insertAt = selectedIndex + 1;
 
       library.insert(
-        insertAt > library.length ? library.length : insertAt,
+        insertAt.clamp(0, library.length).toInt(),
         song,
       );
     });
   }
 
-  void _removeSong(int index) {
+  Future<void> _removeSong(int index) async {
     if (index < 0 || index >= library.length) return;
 
-    if (index == selectedIndex) {
-      player.stop();
+    final bool removingCurrent = index == selectedIndex;
+
+    if (removingCurrent) {
+      await player.stop();
     }
+
+    if (!mounted) return;
 
     setState(() {
       library.removeAt(index);
@@ -597,19 +600,20 @@ class _KTVHomeState extends State<KTVHome> {
         currentArtist = '';
       } else if (index < selectedIndex) {
         selectedIndex--;
-      } else if (index == selectedIndex) {
-        selectedIndex = selectedIndex.clamp(0, library.length - 1);
+      } else if (removingCurrent) {
+        selectedIndex = selectedIndex
+            .clamp(0, library.length - 1)
+            .toInt();
       }
     });
 
-    if (library.isNotEmpty && index == selectedIndex) {
-      _playSong(selectedIndex);
+    if (library.isNotEmpty && removingCurrent) {
+      await _playSong(selectedIndex);
     }
   }
 
   Future<void> _clearQueue() async {
     await player.stop();
-
     await _stopOtherPlayers();
 
     if (!mounted) return;
@@ -754,17 +758,31 @@ class _KTVHomeState extends State<KTVHome> {
 
   // Updated YouTube player configuration.
   Future<void> _playYouTube(YouTubeSong song) async {
-    await _stopOtherPlayers();
+    // Stop local audio first.
+    await player.pause();
 
-    final oldController = youtubeController;
-    youtubeController = null;
+    // Dispose the previous local video player.
+    final oldVideo = videoController;
+    videoController = null;
 
-    if (oldController != null) {
+    if (oldVideo != null) {
       try {
-        await oldController.close();
+        await oldVideo.pause();
+        await oldVideo.dispose();
       } catch (_) {}
     }
 
+    // Close the previous YouTube player.
+    final oldYouTube = youtubeController;
+    youtubeController = null;
+
+    if (oldYouTube != null) {
+      try {
+        await oldYouTube.close();
+      } catch (_) {}
+    }
+
+    // Create a new YouTube player.
     final controller = YoutubePlayerController.fromVideoId(
       videoId: song.id,
       autoPlay: false,
@@ -790,6 +808,7 @@ class _KTVHomeState extends State<KTVHome> {
       currentArtist = song.channel;
       videoController = null;
       pageIndex = 0;
+      loading = false;
     });
   }
 
@@ -2050,7 +2069,8 @@ class _KTVHomeState extends State<KTVHome> {
                   Slider(
                     value: position.inMilliseconds
                         .toDouble()
-                        .clamp(0, maxValue),
+                        .clamp(0.0, maxValue)
+                        .toDouble(),
                     max: maxValue,
                     onChanged: total.inMilliseconds <= 0
                         ? null
