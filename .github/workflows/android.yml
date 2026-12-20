@@ -1,4 +1,3 @@
-
 name: My KTV Player Android Build
 
 on:
@@ -10,10 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout Repository
@@ -31,6 +35,16 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Restore Gradle Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'android/**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Generate Android Project
         run: |
           flutter create \
@@ -41,46 +55,98 @@ jobs:
             .
 
       - name: Set Application ID
-        shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          files = [
-              Path("android/app/build.gradle.kts"),
-              Path("android/app/build.gradle"),
-          ]
+          p = Path("android/app/build.gradle.kts")
+          if not p.exists():
+              p = Path("android/app/build.gradle")
 
-          for file in files:
-              if file.exists():
-                  content = file.read_text()
-                  content = re.sub(
-                      r'namespace\s*[= ]\s*["\'][^"\']+["\']',
-                      'namespace = "com.moetainyan.myktvplayer"',
-                      content
-                  )
-                  content = re.sub(
-                      r'applicationId\s*[= ]\s*["\'][^"\']+["\']',
-                      'applicationId = "com.moetainyan.myktvplayer"',
-                      content
-                  )
-                  file.write_text(content)
-                  print("Updated:", file)
+          if not p.exists():
+              raise SystemExit("Android app Gradle file not found")
 
+          content = p.read_text()
+
+          content = re.sub(
+              r'namespace\s*=\s*["\'][^"\']+["\']',
+              'namespace = "com.moetainyan.myktvplayer"',
+              content
+          )
+
+          content = re.sub(
+              r'applicationId\s*=\s*["\'][^"\']+["\']',
+              'applicationId = "com.moetainyan.myktvplayer"',
+              content
+          )
+
+          p.write_text(content)
+          print("Application ID configured")
           PY
+
+      - name: Configure Gradle Mirrors and Retry
+        run: |
+          mkdir -p ~/.gradle
+
+          cat > ~/.gradle/init.gradle <<'GRADLE'
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven {
+                      url = uri("https://maven.aliyun.com/repository/gradle-plugin")
+                  }
+                  maven {
+                      url = uri("https://maven.aliyun.com/repository/central")
+                  }
+                  google()
+                  gradlePluginPortal()
+              }
+          }
+
+          gradle.beforeProject { project ->
+              project.buildscript.repositories {
+                  maven {
+                      url = "https://maven.aliyun.com/repository/central"
+                  }
+                  maven {
+                      url = "https://maven.aliyun.com/repository/google"
+                  }
+                  google()
+                  mavenCentral()
+              }
+          }
+          GRADLE
 
       - name: Configure ONNX ProGuard
         run: |
           mkdir -p android/app
-          echo '-keep class ai.onnxruntime.** { *; }' \
-            > android/app/proguard-rules.pro
+          cat > android/app/proguard-rules.pro <<'EOF'
+          -keep class ai.onnxruntime.** { *; }
+          -dontwarn ai.onnxruntime.**
+          EOF
 
-      - name: Get Dependencies
+      - name: Get Flutter Dependencies
         run: flutter pub get
 
-      - name: Build Release APK
-        run: flutter build apk --release
+      - name: Build Release APK with Retry
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt"
+
+            if flutter build apk --release; then
+              echo "APK build successful"
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Build failed. Waiting before retry..."
+              sleep $((attempt * 30))
+            fi
+          done
+
+          echo "All build attempts failed"
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -88,3 +154,4 @@ jobs:
           name: My-KTV-Player-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+          retention-days: 14
