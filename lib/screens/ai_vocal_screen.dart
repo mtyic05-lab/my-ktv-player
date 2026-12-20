@@ -1,3 +1,4 @@
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -20,10 +21,14 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
   final AIModelManager manager = AIModelManager.instance;
 
   bool loading = true;
+  bool downloading = false;
   bool importing = false;
   bool testing = false;
   bool deleting = false;
   bool codecTesting = false;
+
+  int downloadReceived = 0;
+  int downloadTotal = 0;
 
   String status = 'Model အခြေအနေကို စစ်ဆေးနေသည်...';
   String codecStatus = 'MP3 Codec Test မစရသေးပါ။';
@@ -34,6 +39,17 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
 
   Map<String, dynamic>? testResult;
 
+  double get downloadProgress {
+    if (downloadTotal <= 0) return 0;
+    return (downloadReceived / downloadTotal).clamp(0.0, 1.0);
+  }
+
+  String get downloadReceivedText =>
+      (downloadReceived / (1024 * 1024)).toStringAsFixed(2);
+
+  String get downloadTotalText =>
+      (downloadTotal / (1024 * 1024)).toStringAsFixed(2);
+
   @override
   void initState() {
     super.initState();
@@ -41,24 +57,89 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
   }
 
   Future<void> initializeModel() async {
+    setState(() {
+      loading = true;
+      downloading = false;
+      errorMessage = null;
+      status = 'AI Model အခြေအနေကို စစ်ဆေးနေသည်...';
+    });
+
     try {
-      await manager.initialize();
+      await manager.initialize(
+        onDownloadProgress: (received, total) {
+          if (!mounted) return;
+
+          setState(() {
+            downloading = true;
+            downloadReceived = received;
+            downloadTotal = total;
+            status = 'AI Model Download လုပ်နေသည်...';
+          });
+        },
+      );
 
       if (!mounted) return;
 
       setState(() {
         loading = false;
+        downloading = false;
         status = manager.isModelImported
-            ? 'AI Model ထည့်သွင်းပြီးပါပြီ'
-            : 'AI Model မထည့်သွင်းရသေးပါ';
+            ? 'AI Model အသင့်ဖြစ်ပါပြီ'
+            : 'AI Model မရှိသေးပါ';
       });
+
+      if (manager.isModelImported) {
+        showMessage('AI Model အသင့်ဖြစ်ပါပြီ');
+      }
     } catch (e) {
       if (!mounted) return;
 
       setState(() {
         loading = false;
+        downloading = false;
         errorMessage = e.toString();
-        status = 'Model စစ်ဆေးမှု မအောင်မြင်ပါ';
+        status = 'Model Download မအောင်မြင်ပါ';
+      });
+    }
+  }
+
+  Future<void> retryDownload() async {
+    setState(() {
+      downloading = true;
+      downloadReceived = 0;
+      downloadTotal = 0;
+      errorMessage = null;
+      status = 'AI Model Download ပြန်လည်စတင်နေသည်...';
+    });
+
+    try {
+      await manager.downloadModel(
+        onProgress: (received, total) {
+          if (!mounted) return;
+
+          setState(() {
+            downloadReceived = received;
+            downloadTotal = total;
+            status = 'AI Model Download လုပ်နေသည်...';
+          });
+        },
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        downloading = false;
+        status = 'AI Model Download အောင်မြင်ပါပြီ';
+      });
+
+      showMessage('AI Model Download အောင်မြင်ပါပြီ');
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        downloading = false;
+        errorMessage = e.toString();
+        status = 'Download မအောင်မြင်ပါ';
       });
     }
   }
@@ -218,8 +299,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
         return;
       }
 
-      final selected = result.files.single;
-      final sourcePath = selected.path;
+      final sourcePath = result.files.single.path;
 
       if (sourcePath == null) {
         throw Exception('ရွေးထားသော MP3 ဖိုင်ကို ဖတ်၍မရပါ။');
@@ -235,9 +315,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
         throw Exception('MP3 ဖိုင်ကို ရှာမတွေ့ပါ။');
       }
 
-      final fileSize = await sourceFile.length();
-
-      if (fileSize == 0) {
+      if (await sourceFile.length() == 0) {
         throw Exception('MP3 ဖိုင်သည် အလွတ်ဖြစ်နေပါသည်။');
       }
 
@@ -248,8 +326,6 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
       });
 
       final bytes = await sourceFile.readAsBytes();
-
-      // MP3 decoding
       final pcm = ad.decodeMp3(bytes);
 
       if (pcm.channels != 1 && pcm.channels != 2) {
@@ -270,7 +346,6 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
             'PCM ရရှိပါပြီ။ MP3 ပြန် Encode လုပ်နေသည်...';
       });
 
-      // PCM -> MP3 encoding
       final encoded = await Lame.encode(
         pcm.samples,
         sampleRate: pcm.sampleRate,
@@ -294,23 +369,16 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
           'codec_test_${DateTime.now().microsecondsSinceEpoch}.mp3';
 
       final outputPath = p.join(directory.path, outputName);
-
       final outputFile = File(outputPath);
 
-      await outputFile.writeAsBytes(
-        encoded,
-        flush: true,
-      );
+      await outputFile.writeAsBytes(encoded, flush: true);
 
-      if (!await outputFile.exists()) {
-        throw Exception('Output MP3 ဖိုင် မတွေ့ပါ။');
+      if (!await outputFile.exists() ||
+          await outputFile.length() <= 0) {
+        throw Exception('Output MP3 ဖိုင် မမှန်ပါ။');
       }
 
       final outputSize = await outputFile.length();
-
-      if (outputSize <= 0) {
-        throw Exception('Output MP3 ဖိုင် အလွတ်ဖြစ်နေပါသည်။');
-      }
 
       if (!mounted) return;
 
@@ -344,9 +412,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
     );
   }
 
-  Widget sectionCard({
-    required Widget child,
-  }) {
+  Widget sectionCard({required Widget child}) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(18),
@@ -377,16 +443,12 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
             ? const SizedBox(
                 width: 19,
                 height: 19,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                ),
+                child: CircularProgressIndicator(strokeWidth: 2),
               )
             : Icon(icon),
         label: Text(
           busy ? 'Please wait...' : label,
-          style: const TextStyle(
-            fontWeight: FontWeight.w600,
-          ),
+          style: const TextStyle(fontWeight: FontWeight.w600),
         ),
         style: ElevatedButton.styleFrom(
           backgroundColor: primary
@@ -402,11 +464,79 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
     );
   }
 
+  Widget downloadProgressCard() {
+    final percent = (downloadProgress * 100).toStringAsFixed(1);
+
+    return sectionCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.cloud_download,
+                  color: Color(0xFFB69CFF), size: 27),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'DOWNLOADING AI MODEL',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          LinearProgressIndicator(
+            value: downloadTotal > 0 ? downloadProgress : null,
+            minHeight: 9,
+            borderRadius: BorderRadius.circular(10),
+            backgroundColor: Colors.white12,
+            valueColor: const AlwaysStoppedAnimation(
+              Color(0xFF9B7BFF),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '$percent%',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18,
+                ),
+              ),
+              Text(
+                '$downloadReceivedText / $downloadTotalText MB',
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'ပထမအကြိမ် Download ပြီးသည်အထိ App ကို မပိတ်ပါနှင့်။',
+            style: TextStyle(
+              color: Colors.white54,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final modelReady = manager.isModelImported;
 
-    final anyBusy = importing ||
+    final anyBusy = downloading ||
+        importing ||
         testing ||
         deleting ||
         codecTesting;
@@ -423,8 +553,10 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
         ),
       ),
       body: loading
-          ? const Center(
-              child: CircularProgressIndicator(),
+          ? Center(
+              child: downloading
+                  ? const CircularProgressIndicator()
+                  : const CircularProgressIndicator(),
             )
           : SafeArea(
               child: ListView(
@@ -457,9 +589,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         const SizedBox(height: 18),
                         const Text(
                           'Offline Vocal Separation Engine',
-                          style: TextStyle(
-                            color: Colors.white70,
-                          ),
+                          style: TextStyle(color: Colors.white70),
                         ),
                         const SizedBox(height: 15),
                         Row(
@@ -496,6 +626,11 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                     ),
                   ),
 
+                  if (downloading) ...[
+                    const SizedBox(height: 16),
+                    downloadProgressCard(),
+                  ],
+
                   const SizedBox(height: 16),
 
                   sectionCard(
@@ -512,16 +647,26 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         ),
                         const SizedBox(height: 18),
 
+                        if (!modelReady && !downloading)
+                          actionButton(
+                            label: 'Download AI Model',
+                            icon: Icons.cloud_download,
+                            primary: true,
+                            busy: downloading,
+                            onPressed: anyBusy ? null : retryDownload,
+                          ),
+
+                        if (!modelReady && !downloading)
+                          const SizedBox(height: 12),
+
                         actionButton(
                           label: modelReady
                               ? 'Replace AI Model'
-                              : 'Import AI Model',
+                              : 'Import AI Model Manually',
                           icon: Icons.folder_open,
-                          primary: true,
+                          primary: modelReady,
                           busy: importing,
-                          onPressed: anyBusy
-                              ? null
-                              : importModel,
+                          onPressed: anyBusy ? null : importModel,
                         ),
 
                         const SizedBox(height: 12),
@@ -540,10 +685,10 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         actionButton(
                           label: 'Delete Model',
                           icon: Icons.delete_outline,
+                          busy: deleting,
                           onPressed: modelReady && !anyBusy
                               ? deleteModel
                               : null,
-                          busy: deleting,
                         ),
                       ],
                     ),
@@ -551,7 +696,6 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
 
                   const SizedBox(height: 16),
 
-                  // Audio Codec Test
                   sectionCard(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -587,10 +731,9 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          'MP3 Decode နှင့် Encode စနစ်ကို '
-                          'စမ်းသပ်ပါမည်။ ပထမဆုံးအကြိမ်တွင် '
-                          '၁၀–၃၀ စက္ကန့်ခန့်ရှိသော MP3 ဖိုင်ကိုသာ '
-                          'အသုံးပြုပါ။',
+                          'MP3 Decode နှင့် Encode စနစ်ကို စမ်းသပ်ပါမည်။ '
+                          'ပထမဆုံးအကြိမ်တွင် ၁၀–၃၀ စက္ကန့်ခန့်ရှိသော '
+                          'MP3 ဖိုင်ကိုသာ အသုံးပြုပါ။',
                           style: TextStyle(
                             color: Colors.white60,
                             fontSize: 13,
@@ -602,9 +745,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           icon: Icons.science_outlined,
                           primary: true,
                           busy: codecTesting,
-                          onPressed: anyBusy
-                              ? null
-                              : testAudioCodec,
+                          onPressed: anyBusy ? null : testAudioCodec,
                         ),
                         const SizedBox(height: 14),
                         Text(
@@ -643,10 +784,10 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           ),
                           const SizedBox(height: 8),
                           const Text(
-                            'Output ကို App Documents Folder ထဲတွင် '
-                            'သိမ်းထားပါသည်။',
+                            'ဤဖိုင်သည် Codec Test အတွက်သာ ဖြစ်ပြီး '
+                            'Karaoke Instrumental မဟုတ်ပါ။',
                             style: TextStyle(
-                              color: Colors.white54,
+                              color: Colors.orangeAccent,
                               fontSize: 12,
                             ),
                           ),
@@ -671,13 +812,19 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           const SizedBox(height: 8),
                           SelectableText(
                             errorMessage!,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                            ),
+                            style: const TextStyle(color: Colors.white70),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    if (!modelReady)
+                      actionButton(
+                        label: 'Retry Model Download',
+                        icon: Icons.refresh,
+                        primary: true,
+                        onPressed: anyBusy ? null : retryDownload,
+                      ),
                   ],
 
                   if (testResult != null) ...[
@@ -704,9 +851,7 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           const SizedBox(height: 6),
                           Text(
                             '${testResult!['inputNames']}',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                            ),
+                            style: const TextStyle(color: Colors.white70),
                           ),
                           const SizedBox(height: 15),
                           const Text(
@@ -719,16 +864,12 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                           const SizedBox(height: 6),
                           Text(
                             '${testResult!['outputNames']}',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                            ),
+                            style: const TextStyle(color: Colors.white70),
                           ),
                           const SizedBox(height: 12),
                           const Text(
                             'Session creation successful.',
-                            style: TextStyle(
-                              color: Colors.greenAccent,
-                            ),
+                            style: TextStyle(color: Colors.greenAccent),
                           ),
                         ],
                       ),
@@ -763,9 +904,8 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
                         ),
                         SizedBox(height: 12),
                         Text(
-                          'Audio separation is not activated yet. '
-                          'This screen currently manages and tests '
-                          'the ONNX model and MP3 codec.',
+                          'Audio separation ကို နောက်အဆင့်တွင် '
+                          'စမ်းသပ်အသုံးပြုပါမည်။',
                           style: TextStyle(
                             color: Colors.orangeAccent,
                             fontSize: 12,
@@ -801,9 +941,7 @@ class _FeatureRow extends StatelessWidget {
           Expanded(
             child: Text(
               text,
-              style: const TextStyle(
-                color: Colors.white70,
-              ),
+              style: const TextStyle(color: Colors.white70),
             ),
           ),
         ],
