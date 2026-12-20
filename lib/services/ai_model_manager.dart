@@ -128,42 +128,44 @@ class AIModelManager {
   }
 
   // TEST ONNX MODEL
-  Future<Map<String, dynamic>> testModel() async {
-    final path = _modelPath;
+  
+Future<Map<String, dynamic>> testModel() async {
+  final path = _modelPath;
 
-    if (path == null || !await File(path).exists()) {
-      throw Exception('AI Model ကို အရင် Import လုပ်ပါ။');
-    }
-
-    final runtime = OnnxRuntime();
-
-    final session = await runtime.createSession(
-      path,
-      options: OrtSessionOptions(
-        intraOpNumThreads: 2,
-        interOpNumThreads: 1,
-      ),
-    );
-
-    try {
-      final inputs = session.inputNames;
-      final outputs = session.outputNames;
-
-      if (inputs.isEmpty || outputs.isEmpty) {
-        throw Exception('Model Input/Output မတွေ့ပါ။');
-      }
-
-      return {
-        'success': true,
-        'file': modelFileName,
-        'inputNames': inputs,
-        'outputNames': outputs,
-        'message': 'ONNX Model ကို ဖွင့်နိုင်ပါပြီ။',
-      };
-    } finally {
-      await session.close();
-    }
+  if (path == null || !await File(path).exists()) {
+    throw Exception('AI Model ကို အရင် Import လုပ်ပါ။');
   }
+
+  final runtime = OnnxRuntime();
+
+  final session = await runtime.createSession(
+    path,
+    options: OrtSessionOptions(
+      intraOpNumThreads: 2,
+      interOpNumThreads: 1,
+    ),
+  );
+
+  try {
+    final inputs = session.inputNames;
+    final outputs = session.outputNames;
+
+    final inputInfo = await session.getInputInfo();
+    final outputInfo = await session.getOutputInfo();
+
+    return {
+      'success': true,
+      'file': modelFileName,
+      'inputNames': inputs,
+      'outputNames': outputs,
+      'inputInfo': inputInfo,
+      'outputInfo': outputInfo,
+      'message': 'ONNX Model ကို ဖွင့်နိုင်ပါပြီ။',
+    };
+  } finally {
+    await session.close();
+  }
+}
 
   // DELETE MODEL
   Future<void> removeModel() async {
