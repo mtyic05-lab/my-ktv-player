@@ -1,3 +1,4 @@
+
 name: My KTV Player Android Build
 
 on:
@@ -53,6 +54,7 @@ jobs:
             "build-tools;36.0.0" \
             "platform-tools"
 
+      # Generate Android folder if missing
       - name: Generate Android Project
         run: |
           if [ ! -d android ]; then
@@ -61,6 +63,64 @@ jobs:
               --org com.moetainyan \
               --project-name my_ktv_player .
           fi
+
+      # Preserve the original application ID and add Internet permission
+      - name: Configure Android App ID and Permissions
+        shell: bash
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          app_id = "com.moetainyan.myktvplayer"
+
+          gradle_files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          gradle = next((p for p in gradle_files if p.exists()), None)
+
+          if gradle is None:
+              sys.exit("ERROR: Android app Gradle file not found")
+
+          content = gradle.read_text()
+
+          for key in ("namespace", "applicationId"):
+              pattern = rf'(?m)^(\s*{key}\s*=\s*)["\'][^"\']*["\']'
+              replacement = rf'\g<1>"{app_id}"'
+
+              if re.search(pattern, content):
+                  content = re.sub(pattern, replacement, content)
+              else:
+                  sys.exit(f"ERROR: Could not find {key} in {gradle}")
+
+          gradle.write_text(content)
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+
+          if not manifest.exists():
+              sys.exit("ERROR: AndroidManifest.xml not found")
+
+          xml = manifest.read_text()
+
+          permission = '    <uses-permission android:name="android.permission.INTERNET"/>'
+
+          if "android.permission.INTERNET" not in xml:
+              xml = re.sub(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n' + permission,
+                  xml,
+                  count=1
+              )
+
+          manifest.write_text(xml)
+
+          print("Application ID:", app_id)
+          print("INTERNET permission configured.")
+          print("Android configuration completed.")
+          PY
 
       - name: Get Flutter Dependencies
         run: flutter pub get
@@ -99,12 +159,14 @@ jobs:
                   continue
 
               checked += 1
+
               try:
                   original = path.read_text()
               except Exception:
                   continue
 
               updated = original
+
               for pattern, replacement in patterns:
                   updated = re.sub(pattern, replacement, updated)
 
@@ -112,17 +174,24 @@ jobs:
                   path.write_text(updated)
                   patched.append(str(path))
 
-          app = Path("android/app/build.gradle.kts")
-          if app.exists():
-              original = app.read_text()
-              updated = re.sub(
-                  r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
-                  r'\g<1>36',
-                  original
-              )
-              if updated != original:
-                  app.write_text(updated)
-                  patched.append(str(app))
+          app_files = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle"),
+          ]
+
+          for app in app_files:
+              if app.exists():
+                  original = app.read_text()
+
+                  updated = re.sub(
+                      r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
+                      r'\g<1>36',
+                      original
+                  )
+
+                  if updated != original:
+                      app.write_text(updated)
+                      patched.append(str(app))
 
           print(f"Android plugin Gradle files checked: {checked}")
           print(f"Files patched: {len(patched)}")
@@ -141,6 +210,7 @@ jobs:
 
           for path in file_picker:
               print("\nVERIFY file_picker:", path)
+
               for line in path.read_text().splitlines():
                   if "compileSdk" in line:
                       print(line.strip())
@@ -148,9 +218,17 @@ jobs:
           print("\nGlobal Android compatibility patch completed.")
           PY
 
-      - name: Verify Android API 36
+      - name: Verify Android Configuration
         run: |
-          grep -n "compileSdk" android/app/build.gradle.kts
+          grep -n "compileSdk" android/app/build.gradle.kts || \
+          grep -n "compileSdk" android/app/build.gradle
+
+          grep -n "applicationId" android/app/build.gradle.kts || \
+          grep -n "applicationId" android/app/build.gradle
+
+          grep -n "android.permission.INTERNET" \
+            android/app/src/main/AndroidManifest.xml
+
           sdkmanager --list_installed | grep "platforms;android-36"
 
       - name: Cache Gradle
