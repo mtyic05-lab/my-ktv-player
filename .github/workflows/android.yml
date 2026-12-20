@@ -63,70 +63,85 @@ jobs:
               --project-name my_ktv_player .
           fi
 
-      - name: Force App compileSdk 36
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          p = Path("android/app/build.gradle.kts")
-          if not p.exists():
-              raise SystemExit("Android app Gradle file not found")
-
-          s = p.read_text()
-          s, n = re.subn(
-              r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
-              r'\g<1>36',
-              s,
-              count=1
-          )
-          if n == 0:
-              raise SystemExit("Could not update app compileSdk")
-          p.write_text(s)
-          print("App compileSdk = 36")
-          PY
-
-      - name: Install Global Gradle Compatibility Fix
-        shell: bash
-        run: |
-          cat > android/force-compile-sdk.gradle <<'EOF'
-          gradle.projectsEvaluated {
-              rootProject.allprojects { project ->
-                  def androidExt = project.extensions.findByName("android")
-                  if (androidExt != null) {
-                      try {
-                          androidExt.compileSdkVersion(36)
-                          println("FORCED compileSdk 36: " + project.path)
-                      } catch (Exception firstError) {
-                          try {
-                              androidExt.compileSdk = 36
-                              println("FORCED compileSdk 36: " + project.path)
-                          } catch (Exception secondError) {
-                              println("Could not force compileSdk: " + project.path)
-                          }
-                      }
-                  }
-              }
-          }
-          EOF
-
-          ROOT_GRADLE="android/build.gradle.kts"
-
-          if [ ! -f "$ROOT_GRADLE" ]; then
-            echo "Root Gradle file not found"
-            exit 1
-          fi
-
-          if ! grep -q "force-compile-sdk.gradle" "$ROOT_GRADLE"; then
-            echo '' >> "$ROOT_GRADLE"
-            echo 'apply(from = "force-compile-sdk.gradle")' >> "$ROOT_GRADLE"
-          fi
-
       - name: Get Flutter Dependencies
         run: flutter pub get
 
-      - name: Verify Android SDK
+      - name: Force All Android Plugins to API 36
+        shell: bash
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          cache = Path.home() / ".pub-cache"
+
+          patterns = [
+              (r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
+              (r'(?m)^(\s*compileSdkVersion\s*=\s*)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
+              (r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
+              (r'(?m)^(\s*compileSdkVersion\(\s*)(?:flutter\.compileSdkVersion|\d+)(\s*\))', r'\g<1>36\g<2>'),
+              (r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
+          ]
+
+          patched = []
+          checked = 0
+
+          for path in cache.rglob("build.gradle*"):
+              if path.parent.name != "android":
+                  continue
+
+              checked += 1
+              try:
+                  original = path.read_text()
+              except Exception:
+                  continue
+
+              updated = original
+              for pattern, replacement in patterns:
+                  updated = re.sub(pattern, replacement, updated)
+
+              if updated != original:
+                  path.write_text(updated)
+                  patched.append(str(path))
+
+          app = Path("android/app/build.gradle.kts")
+          if app.exists():
+              original = app.read_text()
+              updated = re.sub(
+                  r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
+                  r'\g<1>36',
+                  original
+              )
+              if updated != original:
+                  app.write_text(updated)
+                  patched.append(str(app))
+
+          print(f"Android plugin Gradle files checked: {checked}")
+          print(f"Files patched: {len(patched)}")
+
+          for item in patched:
+              print("PATCHED:", item)
+
+          file_picker = [
+              p for p in cache.rglob("build.gradle*")
+              if p.parent.name == "android"
+              and "file_picker-" in str(p)
+          ]
+
+          if not file_picker:
+              sys.exit("ERROR: file_picker Gradle file not found")
+
+          for path in file_picker:
+              print("\nVERIFY file_picker:", path)
+              for line in path.read_text().splitlines():
+                  if "compileSdk" in line:
+                      print(line.strip())
+
+          print("\nGlobal Android compatibility patch completed.")
+          PY
+
+      - name: Verify Android API 36
         run: |
           grep -n "compileSdk" android/app/build.gradle.kts
           sdkmanager --list_installed | grep "platforms;android-36"
