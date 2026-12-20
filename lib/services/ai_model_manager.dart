@@ -129,6 +129,7 @@ class AIModelManager {
 
   // TEST ONNX MODEL
   
+
 Future<Map<String, dynamic>> testModel() async {
   final path = _modelPath;
 
@@ -141,25 +142,17 @@ Future<Map<String, dynamic>> testModel() async {
   final session = await runtime.createSession(
     path,
     options: OrtSessionOptions(
-      intraOpNumThreads: 2,
+      intraOpNumThreads: 1,
       interOpNumThreads: 1,
     ),
   );
 
   try {
-    final inputs = session.inputNames;
-    final outputs = session.outputNames;
-
-    final inputInfo = await session.getInputInfo();
-    final outputInfo = await session.getOutputInfo();
-
     return {
       'success': true,
       'file': modelFileName,
-      'inputNames': inputs,
-      'outputNames': outputs,
-      'inputInfo': inputInfo,
-      'outputInfo': outputInfo,
+      'inputNames': session.inputNames,
+      'outputNames': session.outputNames,
       'message': 'ONNX Model ကို ဖွင့်နိုင်ပါပြီ။',
     };
   } finally {
