@@ -757,11 +757,11 @@ class _KTVHomeState extends State<KTVHome> {
   }
 
   // Updated YouTube player configuration.
+  // privacyEnhancedMode ကို youtube_player_iframe 5.2.2
+  // မှာ support မလုပ်တဲ့အတွက် ဖယ်ရှားထားပါတယ်။
   Future<void> _playYouTube(YouTubeSong song) async {
-    // Stop local audio first.
     await player.pause();
 
-    // Dispose the previous local video player.
     final oldVideo = videoController;
     videoController = null;
 
@@ -772,7 +772,6 @@ class _KTVHomeState extends State<KTVHome> {
       } catch (_) {}
     }
 
-    // Close the previous YouTube player.
     final oldYouTube = youtubeController;
     youtubeController = null;
 
@@ -782,13 +781,11 @@ class _KTVHomeState extends State<KTVHome> {
       } catch (_) {}
     }
 
-    // Create a new YouTube player.
     final controller = YoutubePlayerController.fromVideoId(
       videoId: song.id,
       autoPlay: false,
       params: const YoutubePlayerParams(
         origin: 'https://www.youtube-nocookie.com',
-        privacyEnhancedMode: true,
         showControls: true,
         showFullscreenButton: true,
         playsInline: true,
