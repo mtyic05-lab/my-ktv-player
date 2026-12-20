@@ -2,23 +2,41 @@
 name: my_ktv_player
 description: Personal KTV Music Player for Android
 publish_to: "none"
+
 version: 1.0.0+1
 
 environment:
-  sdk: ">=3.6.0 <4.0.0"
+  sdk: ">=3.7.0 <4.0.0"
 
 dependencies:
   flutter:
     sdk: flutter
 
   cupertino_icons: ^1.0.8
+
+  # Audio Player
   just_audio: ^0.10.5
+
+  # Import local audio files
   file_picker: ^8.1.7
+
+  # Local preferences
   shared_preferences: ^2.5.3
+
+  # Local model storage
+  path_provider: ^2.1.5
+  path: ^1.9.1
+
+  # Download AI model
+  http: ^1.4.0
+
+  # Offline AI inference
+  flutter_onnxruntime: ^1.10.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+
   flutter_lints: ^5.0.0
 
 flutter:
