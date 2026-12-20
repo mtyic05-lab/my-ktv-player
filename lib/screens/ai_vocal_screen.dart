@@ -552,13 +552,11 @@ class _AIVocalScreenState extends State<AIVocalScreen> {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
-      body: loading
-          ? Center(
-              child: downloading
-                  ? const CircularProgressIndicator()
-                  : const CircularProgressIndicator(),
-            )
-          : SafeArea(
+      body: loading && !downloading
+    ? const Center(
+        child: CircularProgressIndicator(),
+      )
+    : SafeArea(
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
