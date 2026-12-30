@@ -25,11 +25,6 @@ const Color panel2 = Color(0xFF19233B);
 const Color blue = Color(0xFF27C5FF);
 const Color purple = Color(0xFF9B65FF);
 
-const List<String> myanmarLetters = [
-  'က','ခ','ဂ','ဃ','င','စ','ဆ','ဇ','ဈ','ဉ','ည',
-  'ဋ','ဌ','ဍ','ဎ','ဏ','တ','ထ','ဒ','ဓ','န',
-  'ပ','ဖ','ဗ','ဘ','မ','ယ','ရ','လ','ဝ','သ','ဟ','ဠ','အ'
-];
 
 class KTVSong {
   String name;
@@ -915,16 +910,11 @@ class _KTVHomeState extends State<KTVHome> {
           song.name.toLowerCase().contains(query) ||
           song.artist.toLowerCase().contains(query);
 
-      final matchesLetter = selectedLetter.isEmpty ||
-          song.name.startsWith(selectedLetter) ||
-          song.artist.startsWith(selectedLetter);
-
-      return matchesText && matchesLetter;
+      return matchesText;
     }).toList();
   }
 
   String searchText = '';
-  String selectedLetter = '';
 
   Future<void> _confirmExit() async {
     final result = await showDialog<bool>(
@@ -1483,41 +1473,7 @@ class _KTVHomeState extends State<KTVHome> {
               ),
             ),
           ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 42,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 5),
-                  child: ChoiceChip(
-                    label: const Text('All'),
-                    selected: selectedLetter.isEmpty,
-                    onSelected: (_) {
-                      setState(() => selectedLetter = '');
-                    },
-                  ),
-                ),
-                ...myanmarLetters.map((letter) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 5),
-                    child: ChoiceChip(
-                      label: Text(letter),
-                      selected: selectedLetter == letter,
-                      onSelected: (_) {
-                        setState(() {
-                          selectedLetter =
-                              selectedLetter == letter ? '' : letter;
-                        });
-                      },
-                    ),
-                  );
-                }),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           Align(
             alignment: Alignment.centerLeft,
             child: Text(
