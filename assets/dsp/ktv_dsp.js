@@ -72,10 +72,13 @@
     const rSide = ctx.createGain();
     const mid = ctx.createGain();
     const side = ctx.createGain();
-    const midDry = ctx.createGain();
     const midLowPass = ctx.createBiquadFilter();
-    const midHighPass = ctx.createBiquadFilter();
+    const midBandHighPass = ctx.createBiquadFilter();
+    const midBandLowPass = ctx.createBiquadFilter();
+    const midAirHighPass = ctx.createBiquadFilter();
     const midLow = ctx.createGain();
+    const midBand = ctx.createGain();
+    const midAir = ctx.createGain();
     const sideLeft = ctx.createGain();
     const sideRight = ctx.createGain();
     const bass = ctx.createBiquadFilter();
@@ -87,12 +90,20 @@
     rMid.gain.value = 0.5;
     lSide.gain.value = 0.5;
     rSide.gain.value = -0.5;
+    // Three-way center split: retain bass fundamentals and upper instrument detail,
+    // while applying the main reduction only to the vocal-heavy presence band.
     midLowPass.type = 'lowpass';
-    midLowPass.frequency.value = 160;
+    midLowPass.frequency.value = 220;
     midLowPass.Q.value = Math.SQRT1_2;
-    midHighPass.type = 'highpass';
-    midHighPass.frequency.value = 160;
-    midHighPass.Q.value = Math.SQRT1_2;
+    midBandHighPass.type = 'highpass';
+    midBandHighPass.frequency.value = 220;
+    midBandHighPass.Q.value = Math.SQRT1_2;
+    midBandLowPass.type = 'lowpass';
+    midBandLowPass.frequency.value = 4200;
+    midBandLowPass.Q.value = Math.SQRT1_2;
+    midAirHighPass.type = 'highpass';
+    midAirHighPass.frequency.value = 4200;
+    midAirHighPass.Q.value = Math.SQRT1_2;
     bass.type = 'lowshelf';
     bass.frequency.value = 120;
     treble.type = 'highshelf';
@@ -113,16 +124,19 @@
     lSide.connect(side);
     rSide.connect(side);
 
-    // Keep the low-frequency center (kick/bass fundamentals) intact.
-    // Apply vocal reduction only to the higher-frequency center content.
+    // Preserve center bass and high-frequency instrument detail. Most of the
+    // reduction is limited to 220 Hz–4.2 kHz, where vocals are prominent.
     mid.connect(midLowPass);
     midLowPass.connect(midLow);
-    mid.connect(midHighPass);
-    midHighPass.connect(midDry);
-    midDry.connect(merger, 0, 0);
-    midDry.connect(merger, 0, 1);
-    midLow.connect(merger, 0, 0);
-    midLow.connect(merger, 0, 1);
+    mid.connect(midBandHighPass);
+    midBandHighPass.connect(midBandLowPass);
+    midBandLowPass.connect(midBand);
+    mid.connect(midAirHighPass);
+    midAirHighPass.connect(midAir);
+    [midLow, midBand, midAir].forEach(function (node) {
+      node.connect(merger, 0, 0);
+      node.connect(merger, 0, 1);
+    });
     side.connect(sideLeft);
     side.connect(sideRight);
     sideLeft.connect(merger, 0, 0);
@@ -134,7 +148,7 @@
     master.connect(limiter);
     limiter.connect(ctx.destination);
 
-    const graph = { media, midDry, midLow, sideLeft, sideRight, bass, treble, master };
+    const graph = { media, midLow, midBand, midAir, sideLeft, sideRight, bass, treble, master };
     graphs.add(graph);
     applyGraph(graph);
     return graph;
@@ -142,16 +156,17 @@
 
   function applyGraph(graph) {
     const vocal = Math.max(0, Math.min(1, Number(cfg.vocal) || 0));
-    // Vocal reduction attenuates only the >160 Hz center component.
-    // Bass/kick center content remains present; side information is untouched.
-    graph.midDry.gain.setTargetAtTime(1 - 0.88 * vocal, audioContext.currentTime, 0.025);
+    // Keep bass/kick and upper instrument detail. Attenuate the vocal-heavy
+    // center presence band more gently so centered instruments remain audible.
     graph.midLow.gain.setTargetAtTime(1, audioContext.currentTime, 0.025);
+    graph.midBand.gain.setTargetAtTime(1 - 0.62 * vocal, audioContext.currentTime, 0.025);
+    graph.midAir.gain.setTargetAtTime(1 - 0.10 * vocal, audioContext.currentTime, 0.025);
     graph.sideLeft.gain.setTargetAtTime(1, audioContext.currentTime, 0.025);
     graph.sideRight.gain.setTargetAtTime(-1, audioContext.currentTime, 0.025);
     graph.bass.gain.setTargetAtTime(((Number(cfg.bass) || 0.5) - 0.5) * 12, audioContext.currentTime, 0.025);
     graph.treble.gain.setTargetAtTime(((Number(cfg.treble) || 0.5) - 0.5) * 12, audioContext.currentTime, 0.025);
     const master = Number.isFinite(Number(cfg.master)) ? Number(cfg.master) : 0.85;
-    const compensation = 1 + 0.18 * vocal;
+    const compensation = 1 + 0.08 * vocal;
     graph.master.gain.setTargetAtTime(Math.max(0, Math.min(1, master * compensation)), audioContext.currentTime, 0.025);
   }
 
