@@ -74,6 +74,7 @@
     const side = ctx.createGain();
     const midDry = ctx.createGain();
     const midLowPass = ctx.createBiquadFilter();
+    const midHighPass = ctx.createBiquadFilter();
     const midLow = ctx.createGain();
     const sideLeft = ctx.createGain();
     const sideRight = ctx.createGain();
@@ -89,6 +90,9 @@
     midLowPass.type = 'lowpass';
     midLowPass.frequency.value = 160;
     midLowPass.Q.value = Math.SQRT1_2;
+    midHighPass.type = 'highpass';
+    midHighPass.frequency.value = 160;
+    midHighPass.Q.value = Math.SQRT1_2;
     bass.type = 'lowshelf';
     bass.frequency.value = 120;
     treble.type = 'highshelf';
@@ -109,9 +113,12 @@
     lSide.connect(side);
     rSide.connect(side);
 
-    mid.connect(midDry);
+    // Keep the low-frequency center (kick/bass fundamentals) intact.
+    // Apply vocal reduction only to the higher-frequency center content.
     mid.connect(midLowPass);
     midLowPass.connect(midLow);
+    mid.connect(midHighPass);
+    midHighPass.connect(midDry);
     midDry.connect(merger, 0, 0);
     midDry.connect(merger, 0, 1);
     midLow.connect(merger, 0, 0);
@@ -135,14 +142,17 @@
 
   function applyGraph(graph) {
     const vocal = Math.max(0, Math.min(1, Number(cfg.vocal) || 0));
-    graph.midDry.gain.setTargetAtTime(1 - vocal, audioContext.currentTime, 0.025);
-    graph.midLow.gain.setTargetAtTime(vocal, audioContext.currentTime, 0.025);
-    const sideGain = 1 + 0.55 * vocal;
-    graph.sideLeft.gain.setTargetAtTime(sideGain, audioContext.currentTime, 0.025);
-    graph.sideRight.gain.setTargetAtTime(-sideGain, audioContext.currentTime, 0.025);
+    // Vocal reduction attenuates only the >160 Hz center component.
+    // Bass/kick center content remains present; side information is untouched.
+    graph.midDry.gain.setTargetAtTime(1 - 0.88 * vocal, audioContext.currentTime, 0.025);
+    graph.midLow.gain.setTargetAtTime(1, audioContext.currentTime, 0.025);
+    graph.sideLeft.gain.setTargetAtTime(1, audioContext.currentTime, 0.025);
+    graph.sideRight.gain.setTargetAtTime(-1, audioContext.currentTime, 0.025);
     graph.bass.gain.setTargetAtTime(((Number(cfg.bass) || 0.5) - 0.5) * 12, audioContext.currentTime, 0.025);
     graph.treble.gain.setTargetAtTime(((Number(cfg.treble) || 0.5) - 0.5) * 12, audioContext.currentTime, 0.025);
-    graph.master.gain.setTargetAtTime(Math.max(0, Math.min(1, Number(cfg.master) || 0)), audioContext.currentTime, 0.025);
+    const master = Number.isFinite(Number(cfg.master)) ? Number(cfg.master) : 0.85;
+    const compensation = 1 + 0.18 * vocal;
+    graph.master.gain.setTargetAtTime(Math.max(0, Math.min(1, master * compensation)), audioContext.currentTime, 0.025);
   }
 
   function attach(media) {
