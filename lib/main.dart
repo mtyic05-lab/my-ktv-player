@@ -91,12 +91,12 @@ class KTVHome extends StatefulWidget {
 }
 
 class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
-  Timer? _orientationGuardTimer;
-  bool _orientationChangeInProgress = false;
+  Timer? _ktvOrientationTimer;
+  bool _applyingKtvOrientation = false;
 
-  Future<void> _applyKtvOrientation() async {
-    if (!ktvMode || _orientationChangeInProgress) return;
-    _orientationChangeInProgress = true;
+  Future<void> _lockKtvLandscape() async {
+    if (!ktvMode || _applyingKtvOrientation) return;
+    _applyingKtvOrientation = true;
     try {
       await SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.landscapeLeft,
@@ -104,7 +104,7 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
       ]);
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     } finally {
-      _orientationChangeInProgress = false;
+      _applyingKtvOrientation = false;
     }
   }
 
@@ -112,10 +112,16 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
   void didChangeMetrics() {
     super.didChangeMetrics();
     if (!ktvMode) return;
-    _orientationGuardTimer?.cancel();
-    _orientationGuardTimer = Timer(const Duration(milliseconds: 350), () {
-      if (mounted && ktvMode) _applyKtvOrientation();
+    _ktvOrientationTimer?.cancel();
+    _ktvOrientationTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted && ktvMode) _lockKtvLandscape();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed && ktvMode) _lockKtvLandscape();
   }
 
   // ============================================================
@@ -217,7 +223,7 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _orientationGuardTimer?.cancel();
+    _ktvOrientationTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     processingSubscription?.cancel();
     positionSubscription?.cancel();
@@ -421,7 +427,11 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
 
   Future<void> _playSong(int index) async {
     if (index < 0 || index >= library.length) return;
+
+    // Switching local media from MP4 to audio.
+    // YouTube remains completely untouched.
     await _disposeLocalVideo();
+
     if (!mounted) return;
 
     setState(() {
@@ -434,14 +444,12 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
     });
 
     try {
-      await player.stop();
       await player.setFilePath(library[index].path);
       await player.setVolume(musicVolume);
-      if (!mounted) return;
 
-      // just_audio's play() future remains pending until playback completes.
-      // Do not await it here; otherwise the loading spinner stays visible.
+      if (!mounted) return;
       setState(() => loading = false);
+      // just_audio play() completes when the track ends; never await it here.
       unawaited(player.play().catchError((Object error) {
         if (mounted) _message('Playback error: $error');
       }));
@@ -455,42 +463,36 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
   // This method intentionally does not access youtubeController.
   Future<void> _togglePlay() async {
     final video = videoController;
+
     if (video != null && video.value.isInitialized) {
-      try {
-        if (video.value.isPlaying) {
-          await video.pause();
-        } else {
-          await video.play();
-        }
-      } catch (e) {
-        _message('Video control error: $e');
+      if (video.value.isPlaying) {
+        await video.pause();
+      } else {
+        await video.play();
       }
+
       if (mounted) setState(() {});
       return;
     }
 
-    try {
-      if (player.playing) {
-        await player.pause();
-        if (mounted) setState(() {});
-        return;
-      }
-      if (!localAudioSelected && library.isNotEmpty) {
+    if (player.playing) {
+      await player.pause();
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (localAudioSelected) {
+      if (player.processingState == ProcessingState.idle) {
         await _playSong(selectedIndex);
-        return;
-      }
-      if (localAudioSelected) {
-        if (player.processingState == ProcessingState.idle) {
-          await player.setFilePath(library[selectedIndex].path);
-          await player.setVolume(musicVolume);
-        }
+      } else {
         unawaited(player.play().catchError((Object error) {
           if (mounted) _message('Playback error: $error');
         }));
       }
-    } catch (e) {
-      _message('Playback control error: $e');
+      return;
     }
+
+    if (library.isNotEmpty) await _playSong(selectedIndex);
   }
 
   Future<void> _playNext() async {
@@ -888,6 +890,10 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
   // ============================================================
 
   Future<void> _toggleLandscape() async {
+    if (ktvMode) {
+      await _lockKtvLandscape();
+      return;
+    }
     landscape = !landscape;
 
     if (landscape) {
@@ -1132,11 +1138,11 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
 
   Future<void> _enterKtvMode() async {
     setState(() => ktvMode = true);
-    await _applyKtvOrientation();
+    await _lockKtvLandscape();
   }
 
   Future<void> _exitKtvMode() async {
-    _orientationGuardTimer?.cancel();
+    _ktvOrientationTimer?.cancel();
     setState(() => ktvMode = false);
     await SystemChrome.setPreferredOrientations(const [
       DeviceOrientation.portraitUp,
@@ -1147,6 +1153,23 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
   }
 
   Widget _ktvModePage() {
+    if (pageIndex == 7) {
+      return Column(children: [
+        const Expanded(child: KtvYoutubeBrowserScreen(orientationManagedExternally: true)),
+        SafeArea(top: false, child: _bottomPlayer()),
+        SafeArea(top: false, child: Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: () {
+              setState(() => pageIndex = 0);
+              _lockKtvLandscape();
+            },
+            icon: const Icon(Icons.arrow_back),
+            label: const Text('Back to KTV'),
+          ),
+        )),
+      ]);
+    }
     final isYoutube = youtubeController != null;
     final title = isYoutube ? youtubeTitle : currentTitle;
     final artist = isYoutube ? youtubeChannel : currentArtist;
@@ -1164,7 +1187,7 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
             const SizedBox(width: 14),
             Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), decoration: BoxDecoration(color: const Color(0xFF173D32), borderRadius: BorderRadius.circular(20)), child: const Text('● LIVE KTV', style: TextStyle(color: Color(0xFF75E5B4), fontSize: 10, fontWeight: FontWeight.bold))),
             const Spacer(),
-            IconButton(onPressed: () { setState(() => pageIndex = 7); _applyKtvOrientation(); }, tooltip: 'YouTube', icon: const Icon(Icons.search, color: Colors.white70)),
+            IconButton(onPressed: () { setState(() => pageIndex = 7); _lockKtvLandscape(); }, tooltip: 'Find YouTube Song', icon: const Icon(Icons.search, color: Colors.white70)),
             IconButton(onPressed: _exitKtvMode, tooltip: 'Exit KTV Mode', icon: const Icon(Icons.close_fullscreen, color: Color(0xFFFFB547))),
           ]),
         ),
@@ -1175,7 +1198,7 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
                 ? YoutubePlayer(controller: youtubeController!, aspectRatio: 16 / 9)
                 : videoController != null && videoController!.value.isInitialized
                   ? AspectRatio(aspectRatio: videoController!.value.aspectRatio, child: VideoPlayer(videoController!))
-                  : Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.music_video, size: 48, color: Color(0xFF52617A)), const SizedBox(height: 8), const Text('Choose a song to start KTV', style: TextStyle(color: Colors.white70)), const SizedBox(height: 10), FilledButton.icon(onPressed: () async { await _exitKtvMode(); setState(() => pageIndex = 7); }, icon: const Icon(Icons.search), label: const Text('Find YouTube Song'))])))),
+                  : Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.music_video, size: 48, color: Color(0xFF52617A)), const SizedBox(height: 8), const Text('Choose a song to start KTV', style: TextStyle(color: Colors.white70)), const SizedBox(height: 10), FilledButton.icon(onPressed: () { setState(() => pageIndex = 7); _lockKtvLandscape(); }, icon: const Icon(Icons.search), label: const Text('Find YouTube Song'))])))),
             const SizedBox(height: 10),
             Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), decoration: BoxDecoration(color: const Color(0xFF141E30), borderRadius: BorderRadius.circular(11)), child: Row(children: [const Icon(Icons.music_note, color: Color(0xFFFFB547)), const SizedBox(width: 9), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title.isEmpty ? 'No song selected' : title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), Text(artist.isEmpty ? 'Ready for karaoke' : artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white54, fontSize: 10))])), if (isYoutube) IconButton(onPressed: () => youtubeController!.pauseVideo(), icon: const Icon(Icons.pause_circle, color: Colors.white70)), if (isYoutube) IconButton(onPressed: () => youtubeController!.playVideo(), icon: const Icon(Icons.play_circle, color: Color(0xFFFFB547), size: 29))])),
           ]))),
@@ -1190,6 +1213,7 @@ class _KTVHomeState extends State<KTVHome> with WidgetsBindingObserver {
             Container(width: double.infinity, padding: const EdgeInsets.all(9), decoration: BoxDecoration(color: const Color(0xFF352719), borderRadius: BorderRadius.circular(8)), child: const Text('Vocal DSP engine is not connected yet. MIC / ECHO / REVERB are currently visual controls.', style: TextStyle(color: Color(0xFFFFC982), fontSize: 10))),
           ]))),
         ])),
+        SafeArea(top: false, child: _bottomPlayer()),
       ]),
     );
   }
