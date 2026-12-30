@@ -1,0 +1,67 @@
+
+name: my_ktv_player
+description: Full Karaoke Player for Android
+publish_to: "none"
+
+version: 2.0.0+2
+
+environment:
+  sdk: ">=3.7.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  # Audio Player
+  just_audio: ^0.10.5
+
+  # Import local MP3, MP4 and LRC files
+  file_picker: ^8.1.7
+
+  # Local preferences and storage
+  shared_preferences: ^2.5.3
+  path_provider: ^2.1.5
+  path: ^1.9.1
+
+  # Audio decoding and MP3 encoding
+  audio_decode: ^1.3.6
+  lame: ^1.1.0
+
+  # Save MP3 to public Music folder
+  media_store_plus: ^0.1.3
+
+  # Local Karaoke Video Player
+  video_player: ^2.10.1
+
+  # Official YouTube Embedded Player
+  youtube_player_iframe: ^5.2.2
+
+  # Built-in YouTube browser for Live KTV DSP
+  webview_flutter: ^4.10.0
+
+  # AI model download and offline inference
+  http: ^1.4.0
+  flutter_onnxruntime: ^1.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^5.0.0
+
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/dsp/ktv_dsp.js
+
+# Android App Icon
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#101018"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
