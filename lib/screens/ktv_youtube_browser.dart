@@ -17,7 +17,9 @@ const Color _ktvGreen = Color(0xFF65D6A5);
 /// extract YouTube media URLs or download streams. DSP can only attach when the
 /// WebView exposes a capturable HTMLMediaElement (for example a blob: source).
 class KtvYoutubeBrowserScreen extends StatefulWidget {
-  const KtvYoutubeBrowserScreen({super.key});
+  const KtvYoutubeBrowserScreen({super.key, this.onClose});
+
+  final VoidCallback? onClose;
 
   @override
   State<KtvYoutubeBrowserScreen> createState() =>
@@ -133,6 +135,27 @@ class _KtvYoutubeBrowserScreenState extends State<KtvYoutubeBrowserScreen> {
     }
   }
 
+  Future<void> _toggleMediaPlayback() async {
+    if (_pageLoading || !_hasMedia) return;
+    try {
+      await _webController.runJavaScript('''
+        (() => {
+          const media = document.querySelector('video, audio');
+          if (!media) return;
+          if (media.paused || media.ended) {
+            const result = media.play();
+            if (result && result.catch) result.catch(() => {});
+          } else {
+            media.pause();
+          }
+        })();
+      ''');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _dspStatus = 'Playback control unavailable; use YouTube controls');
+    }
+  }
+
   Future<void> _applyFx() async {
     if (!_dspReady) return;
     final config = <String, dynamic>{
@@ -168,6 +191,13 @@ class _KtvYoutubeBrowserScreenState extends State<KtvYoutubeBrowserScreen> {
       }
     });
     await _applyFx();
+  }
+
+  void _closeBrowser() {
+    // Prevent dispose() from restoring portrait after the parent has asked
+    // to return to the landscape KTV stage.
+    _ktvMode = false;
+    widget.onClose?.call();
   }
 
   Future<void> _toggleKtvMode() async {
@@ -256,6 +286,11 @@ class _KtvYoutubeBrowserScreenState extends State<KtvYoutubeBrowserScreen> {
             ),
           ),
           IconButton(
+            tooltip: 'Close YouTube',
+            onPressed: _closeBrowser,
+            icon: const Icon(Icons.close, color: Colors.white70),
+          ),
+          IconButton(
             tooltip: 'Reload YouTube',
             onPressed: _reload,
             icon: const Icon(Icons.refresh, color: Colors.white70),
@@ -294,6 +329,19 @@ class _KtvYoutubeBrowserScreenState extends State<KtvYoutubeBrowserScreen> {
             child: const Text('● KTV LIVE', style: TextStyle(color: _ktvGreen, fontSize: 10, fontWeight: FontWeight.bold)),
           ),
           const Spacer(),
+          IconButton(
+            tooltip: _isPlaying ? 'Pause YouTube' : 'Play YouTube',
+            onPressed: (_pageLoading || !_hasMedia) ? null : _toggleMediaPlayback,
+            icon: Icon(
+              _isPlaying ? Icons.pause_circle_filled : Icons.play_circle_fill,
+              color: _ktvGold,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Close YouTube',
+            onPressed: _closeBrowser,
+            icon: const Icon(Icons.close, color: Colors.white70),
+          ),
           IconButton(
             tooltip: 'Exit KTV Mode',
             onPressed: _toggleKtvMode,
@@ -379,6 +427,15 @@ class _KtvYoutubeBrowserScreenState extends State<KtvYoutubeBrowserScreen> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: Colors.white70, fontSize: 11),
+            ),
+          ),
+          IconButton(
+            tooltip: _isPlaying ? 'Pause YouTube' : 'Play YouTube',
+            visualDensity: VisualDensity.compact,
+            onPressed: (_pageLoading || !_hasMedia) ? null : _toggleMediaPlayback,
+            icon: Icon(
+              _isPlaying ? Icons.pause_circle_filled : Icons.play_circle_fill,
+              color: _ktvGold,
             ),
           ),
           Text(
